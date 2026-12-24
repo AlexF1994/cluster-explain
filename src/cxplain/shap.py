@@ -1,4 +1,5 @@
-from typing import List, Optional
+from __future__ import annotations
+
 import numpy as np
 import pandas as pd
 from nptyping import NDArray, Shape
@@ -6,6 +7,11 @@ from nptyping.typing_ import Floating, Int
 from shap import TreeExplainer
 from sklearn.ensemble import RandomForestClassifier
 
+from cxplain._validation import (
+    validate_data,
+    validate_feature_names,
+    validate_predictions,
+)
 from cxplain.base_explainer import BaseExplainer, ExplainedClustering
 
 
@@ -15,6 +21,17 @@ class ShapExplainer(BaseExplainer):
     currently supporting Random Forest as the base classifier as well as the TreeExplainer for explanations.
     You can configure the base classifier by handing over corresponding kwargs
     when initializing an instance of this explainer.
+
+    Notes:
+        Labels are matched to ``forest.classes_``, not used as output-axis indices.
+        Negative/non-contiguous integer labels and string labels are supported.
+        Original labels are preserved in cluster-level results.
+
+        Accepts TreeExplainer's class-last arrays (SHAP >= 0.45) and older
+        per-class lists. Single-class 2D values gain an explicit output axis;
+        a constant single-class forest has zero feature attribution. Other
+        layouts raise ValueError rather than guessing an axis order. Layouts
+        follow https://shap.readthedocs.io/en/stable/generated/shap.TreeExplainer.html.
 
     Attributes:
         data (NDArray[Shape["* num_obs, * num_features"], Floating]): Input data for clustering.
@@ -31,7 +48,7 @@ class ShapExplainer(BaseExplainer):
         - _calculate_pointwise_relevance(self) -> pd.DataFrame:
             Computes pointwise feature relevance scores using SHAP values.
 
-        - _get_relevant_shap_values(shap_values, cluster_predictions)
+        - _get_relevant_shap_values(shap_values, class_indices)
             -> NDArray[Shape["* num_obs, * num_features"], Floating]:
             Extracts only the SHAP values of to the assigned cluster for each observation.
 
@@ -61,16 +78,18 @@ class ShapExplainer(BaseExplainer):
         self,
         data: NDArray[Shape["* num_obs, * num_features"], Floating],  # type: ignore
         cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
-        feature_names: Optional[List[str]] = None,
+        feature_names: list[str] | None = None,
         **kwargs,
     ):
         super().__init__()
-        self.data = data
-        self.cluster_predictions = cluster_predictions
-        self.forest = RandomForestClassifier(**kwargs)
+        self.data = validate_data(data)
         self.num_features = self.data.shape[1]
+        self.cluster_predictions = validate_predictions(
+            cluster_predictions, self.data.shape[0]
+        )
+        self.forest = RandomForestClassifier(**kwargs)
         self.explainer = None
-        self.feature_names = feature_names
+        self.feature_names = validate_feature_names(feature_names, self.num_features)
 
     def fit(self):
         """
@@ -100,9 +119,30 @@ class ShapExplainer(BaseExplainer):
         >>> pointwise_relevance = explainer._calculate_pointwise_relevance()
         """
         self._check_fitted()
-        shap_values = np.asarray(self.explainer.shap_values(self.data))
+        raw_values = self.explainer.shap_values(self.data)
+        shap_values = (
+            np.stack(raw_values, axis=-1)
+            if isinstance(raw_values, list)
+            else np.asarray(raw_values)
+        )
+        num_classes = len(self.forest.classes_)
+        if num_classes == 1 and shap_values.ndim == 2:
+            shap_values = shap_values[:, :, None]
+        expected_shape = (*self.data.shape, num_classes)
+        if shap_values.shape != expected_shape:
+            raise ValueError(
+                f"Unsupported SHAP output shape {shap_values.shape}; expected "
+                f"{expected_shape} with classes on the last axis."
+            )
+        class_indices = pd.Index(self.forest.classes_).get_indexer(
+            self.cluster_predictions
+        )
+        if np.any(class_indices < 0):
+            raise ValueError(
+                "Cluster predictions contain labels absent from the fitted forest's classes_."
+            )
         relevant_shap_values = self._get_relevant_shap_values(
-            shap_values, self.cluster_predictions
+            shap_values, class_indices
         )
         return pd.DataFrame(relevant_shap_values).pipe(
             self._rename_feature_columns, self.num_features, self.feature_names
@@ -113,14 +153,15 @@ class ShapExplainer(BaseExplainer):
         shap_values: NDArray[
             Shape["* num_obs, * num_features, * num_cluster"], Floating  # type: ignore
         ],
-        cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
+        class_indices: NDArray[Shape["* num_obs"], Int],  # type: ignore
     ):
         """
-        Extracts only the SHAP values of to the assigned cluster for each observation.
+        Extract the assigned class's SHAP values using encoded output positions.
 
         Args:
-            shap_values (NDArray[Shape["* num_cluster, * num_obs, * num_features"], Floating]): SHAP values.
-            cluster_predictions (NDArray[Shape["* num_obs"], Int]): Cluster predictions for the input data.
+            shap_values (NDArray): SHAP values, shape (n_obs, n_features, n_classes).
+            class_indices (NDArray): Integer positions in forest.classes_, shape
+                (n_obs,). These are not the original cluster labels.
 
         Returns:
             NDArray[Shape["* num_obs, * num_features"], Floating]: Relevant SHAP values.
@@ -128,14 +169,14 @@ class ShapExplainer(BaseExplainer):
         Example:
 
         >>> # Extract relevant SHAP values
-        >>> relevant_shap_values = explainer._get_relevant_shap_values(shap_values, cluster_predictions)
+        >>> relevant_shap_values = explainer._get_relevant_shap_values(shap_values, class_indices)
         """
         observation_indices = np.arange(shap_values.shape[0])
-        return shap_values[observation_indices, :, cluster_predictions]
+        return shap_values[observation_indices, :, class_indices]
 
     def _calculate_cluster_relevance(
         self, pointwise_scores: pd.DataFrame
-    ) -> pd.DataFrame:  # TODO: duplicated code
+    ) -> pd.DataFrame:
         """
         Computes cluster-wise feature relevance scores based on pointwise scores.
 
@@ -151,15 +192,11 @@ class ShapExplainer(BaseExplainer):
         >>> cluster_relevance = explainer._calculate_cluster_relevance(pointwise_scores)
         """
         self._check_fitted()
-        return (
-            pointwise_scores.assign(assigned_clusters=self.cluster_predictions)
-            .groupby(["assigned_clusters"])
-            .mean()
-        )
+        return self._aggregate_relevance(
+            pointwise_scores, self.cluster_predictions
+        ).cluster_relevance
 
-    def _calculate_global_relevance(
-        self, pointwise_scores: pd.DataFrame
-    ) -> pd.Series:  # TODO: duplicated code
+    def _calculate_global_relevance(self, pointwise_scores: pd.DataFrame) -> pd.Series:
         """
         Computes global feature relevance scores based on pointwise scores.
 
@@ -174,7 +211,9 @@ class ShapExplainer(BaseExplainer):
         >>> # Compute global feature relevance scores
         >>> global_relevance = explainer._calculate_global_relevance(pointwise_scores)
         """
-        return pointwise_scores.mean()
+        return self._aggregate_relevance(
+            pointwise_scores, self.cluster_predictions
+        ).global_relevance
 
     def explain(self) -> ExplainedClustering:
         """

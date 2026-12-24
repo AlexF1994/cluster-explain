@@ -1,9 +1,13 @@
-from typing import List, Optional, Type
-
 import pandas as pd
 from nptyping import NDArray, Shape
 from nptyping.typing_ import Floating, Int
 
+from cxplain._validation import (
+    validate_centers,
+    validate_data,
+    validate_feature_names,
+    validate_predictions,
+)
 from cxplain.base_explainer import BaseExplainer, ExplainedClustering
 from cxplain.metrics import EuclideanMetric, Metric
 
@@ -33,9 +37,6 @@ class GradientExplainer(BaseExplainer):
         - _calculate_cluster_relevance(self, pointwise_scores) -> pd.DataFrame:
             Computes cluster-wise feature relevance scores based on pointwise scores.
 
-        - _calc_abs_value(self, df: pd.DataFrame, enabled) -> pd.DataFrame:
-            Calculates absolute values for a DataFrame if enabled, or returns the original DataFrame.
-
         - _calculate_global_relevance(self, pointwise_scores) -> pd.Series:
             Computes global feature relevance scores based on pointwise scores.
 
@@ -62,18 +63,22 @@ class GradientExplainer(BaseExplainer):
         data: NDArray[Shape["* num_obs, * num_features"], Floating],  # type: ignore
         cluster_centers: NDArray[Shape["* num_clusters, * num_features"], Floating],  # type: ignore
         cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
-        metric: Optional[Type[Metric]] = None,
+        metric: type[Metric] | None = None,
         enable_abs_calculation: bool = True,
-        feature_names: Optional[List[str]] = None,
+        feature_names: list[str] | None = None,
     ):
         super().__init__()
-        self.data = data
-        self.cluster_centers = cluster_centers
-        self.cluster_predictions = cluster_predictions
-        self.metric = metric if metric else EuclideanMetric
+        self.data = validate_data(data)
         self.num_features = self.data.shape[1]
+        self.cluster_centers = validate_centers(
+            cluster_centers, self.num_features, min_clusters=1
+        )
+        self.cluster_predictions = validate_predictions(
+            cluster_predictions, self.data.shape[0], self.cluster_centers.shape[0]
+        )
+        self.metric = metric if metric else EuclideanMetric
         self.enable_abs_calculation = enable_abs_calculation
-        self.feature_names = feature_names
+        self.feature_names = validate_feature_names(feature_names, self.num_features)
         self.is_fitted = True
 
     def fit(self):
@@ -110,7 +115,7 @@ class GradientExplainer(BaseExplainer):
 
     def _calculate_cluster_relevance(
         self, pointwise_scores: pd.DataFrame
-    ) -> pd.DataFrame:  # TODO: duplicated code
+    ) -> pd.DataFrame:
         """
         Computes cluster-wise feature relevance scores based on pointwise scores.
 
@@ -126,34 +131,13 @@ class GradientExplainer(BaseExplainer):
         >>> cluster_relevance = explainer._calculate_cluster_relevance(pointwise_scores)
         """
         self._check_fitted()
-        return (
-            pointwise_scores.assign(assigned_clusters=self.cluster_predictions)
-            .pipe(self._calc_abs_value, self.enable_abs_calculation)
-            .groupby(["assigned_clusters"])
-            .mean()
-        )
+        return self._aggregate_relevance(
+            pointwise_scores,
+            self.cluster_predictions,
+            absolute=self.enable_abs_calculation,
+        ).cluster_relevance
 
-    def _calc_abs_value(self, df: pd.DataFrame, enabled: bool) -> pd.DataFrame:
-        """
-        Calculates absolute values for a DataFrame if enabled, or returns the original DataFrame.
-
-        Args:
-            df: The input DataFrame.
-            enabled: Flag to enable/disable absolute value calculation.
-
-        Returns:
-            pd.DataFrame: The original or absolute value DataFrame.
-
-        Example:
-
-        >>> # Calculate absolute values
-        >>> df_abs = explainer._calc_abs_value(df, enabled=True)
-        """
-        return df.abs() if enabled else df.copy()
-
-    def _calculate_global_relevance(
-        self, pointwise_scores: pd.DataFrame
-    ) -> pd.Series:  # TODO: duplicated code
+    def _calculate_global_relevance(self, pointwise_scores: pd.DataFrame) -> pd.Series:
         """
         Computes global feature relevance scores based on pointwise scores.
 
@@ -168,11 +152,13 @@ class GradientExplainer(BaseExplainer):
         >>> # Compute global feature relevance scores
         >>> global_relevance = explainer._calculate_global_relevance(pointwise_scores)
         """
-        return pointwise_scores.pipe(
-            self._calc_abs_value, self.enable_abs_calculation
-        ).mean()
+        return self._aggregate_relevance(
+            pointwise_scores,
+            self.cluster_predictions,
+            absolute=self.enable_abs_calculation,
+        ).global_relevance
 
-    def explain(self) -> ExplainedClustering:  # TODO duplicated Code
+    def explain(self) -> ExplainedClustering:
         """
         Explains clustering results by computing pointwise, cluster, and global feature relevance scores.
 
@@ -186,17 +172,8 @@ class GradientExplainer(BaseExplainer):
         """
         self._check_fitted()
         pointwise_relevance = self._calculate_pointwise_relevance()
-        aggregation_scores = (
-            pointwise_relevance.abs()
-            if self.enable_abs_calculation
-            else pointwise_relevance
-        )
-        cluster_relevance = (
-            aggregation_scores.assign(assigned_clusters=self.cluster_predictions)
-            .groupby(["assigned_clusters"])
-            .mean()
-        )
-        global_relevance = aggregation_scores.mean()
+        cluster_relevance = self._calculate_cluster_relevance(pointwise_relevance)
+        global_relevance = self._calculate_global_relevance(pointwise_relevance)
 
         return ExplainedClustering(
             pointwise_relevance=pointwise_relevance,

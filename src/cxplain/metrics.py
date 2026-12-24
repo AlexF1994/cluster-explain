@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
-from typing import Type
 
+import numpy as np
 from nptyping import NDArray
 
 from cxplain.errors import MetricNotImplementedError
@@ -23,7 +23,6 @@ class Metric(ABC):
             x : Input to distance calculation.
             y : Input to distance calculation.
         """
-        pass
 
     @staticmethod
     @abstractmethod
@@ -35,7 +34,6 @@ class Metric(ABC):
             x : Input to metric calculation.
             y : Input to metric calculation.
         """
-        pass
 
 
 class ManhattenMetric(Metric):
@@ -76,6 +74,10 @@ class ManhattenMetric(Metric):
         Returns:
             NDArray: Pointwise gradient.
 
+        Notes:
+            At equal coordinates the absolute value has no unique derivative;
+            this method chooses the zero subgradient.
+
         Example:
 
         >>> x = np.array([1.0, 2.0, 3.0])
@@ -83,7 +85,7 @@ class ManhattenMetric(Metric):
         >>> gradient = ManhattenMetric.calculate_gradient(x, y)
         >>> print(gradient)  # Output: array([-1., -1., -1.])
         """
-        return (x - y) / abs(x - y)
+        return np.sign(np.asarray(x, dtype=float) - np.asarray(y, dtype=float))
 
 
 class EuclideanMetric(Metric):
@@ -135,7 +137,7 @@ class EuclideanMetric(Metric):
         return 2 * (x - y)
 
 
-def get_distance_metric(metric_name: str) -> Type[Metric]:
+def get_distance_metric(metric_name: str) -> Metric:
     """
     Factory method for distance metrices.
 
@@ -146,13 +148,13 @@ def get_distance_metric(metric_name: str) -> Type[Metric]:
         MetricNotImplementedError: Raised if desired metric is not yet implemented.
 
     Returns:
-        Type[Metric]: The desired distance metric.
+        Metric: The desired distance metric instance.
     """
     if metric_name == "manhatten":
-        return ManhattenMetric()  # type: ignore
+        return ManhattenMetric()
 
     if metric_name == "euclidean":
-        return EuclideanMetric()  # type: ignore
+        return EuclideanMetric()
 
     else:
         raise MetricNotImplementedError(

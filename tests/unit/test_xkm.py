@@ -252,3 +252,61 @@ def test_fit_explain_all_flavours_iris_snapshots(
         rtol=1e-6,
         atol=1e-8,
     )
+
+
+@pytest.mark.parametrize(
+    "flavour", ["next_best", "all", "within_scatter", "scatter_ratio"]
+)
+@pytest.mark.parametrize("chunk_size", [1, 7, 200])
+def test_chunked_explain_matches_dense_result(
+    flavour,
+    chunk_size,
+    iris_data,
+    iris_cluster_centers,
+    iris_predictions,
+    iris_feature_names,
+):
+    common = {
+        "data": iris_data,
+        "cluster_centers": iris_cluster_centers,
+        "distance_metric": "euclidean",
+        "flavour": flavour,
+        "cluster_predictions": iris_predictions,
+        "feature_names": iris_feature_names,
+    }
+
+    assert (
+        XkmExplainer(**common, chunk_size=chunk_size).fit_explain()
+        == XkmExplainer(**common).fit_explain()
+    )
+
+
+def test_chunked_fit_avoids_full_distance_tensor(data, cluster_centers, predictions):
+    common = {
+        "data": data,
+        "cluster_centers": cluster_centers,
+        "distance_metric": "euclidean",
+        "flavour": "next_best",
+        "cluster_predictions": predictions,
+    }
+
+    dense = XkmExplainer(**common).fit()
+    chunked = XkmExplainer(**common, chunk_size=1).fit()
+
+    assert dense.feature_wise_distance_matrix.shape == (3, 2, 4)
+    assert chunked.feature_wise_distance_matrix is None
+
+
+@pytest.mark.parametrize("chunk_size", [0, -1, 1.5, True])
+def test_chunk_size_must_be_a_positive_integer(
+    chunk_size, data, cluster_centers, predictions
+):
+    with pytest.raises(ValueError, match="chunk_size"):
+        XkmExplainer(
+            data=data,
+            cluster_centers=cluster_centers,
+            distance_metric="euclidean",
+            flavour="next_best",
+            cluster_predictions=predictions,
+            chunk_size=chunk_size,
+        )

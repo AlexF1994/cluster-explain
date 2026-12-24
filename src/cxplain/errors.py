@@ -4,19 +4,22 @@ class XkmError(Exception):
 
 
 class NotFittedError(XkmError):
-    """Raised if an input of a calculation step hasn't been calculated before."""
+    """Raised if fit() has not completed before an operation requires it."""
 
 
 class NonExistingRelevanceError(XkmError):
-    """Raise if a special kind of relevance isn't available for specified explainer method."""
+    """Raise if a requested relevance level is not available."""
 
 
-class NonExsitingXkmFlavourError(XkmError):
-    """Raise if a xkm flavour is chosen, which doesn't exist."""
+class NonExistingXkmFlavourError(XkmError):
+    """Raise if the requested XKM flavour does not exist."""
+
+
+NonExsitingXkmFlavourError = NonExistingXkmFlavourError
 
 
 class InconsistentNamingError(XkmError):
-    """Raise if number of feature names is not equal to number of features."""
+    """Raise if feature names do not match the number of features."""
 
 
 class MetricError(XkmError):
@@ -24,4 +27,4 @@ class MetricError(XkmError):
 
 
 class MetricNotImplementedError(MetricError):
-    """Raise if a metric that is not yet impelemented should be used."""
+    """Raise if a requested metric is not implemented."""

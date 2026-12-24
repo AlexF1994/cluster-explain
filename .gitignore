@@ -72,6 +72,7 @@ venv*/
 .ruff_cache
 
 # project-specific stuff
+/plans/
 # exclude data from source control (but keep the folder)
 data/*
 !data/.gitkeep

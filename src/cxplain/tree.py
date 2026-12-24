@@ -1,11 +1,14 @@
-from typing import List, Optional
-
 import pandas as pd
-from nptyping import NDArray, Shape  # noqa: F811
+from nptyping import NDArray, Shape
 from nptyping.typing_ import Floating, Int
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.tree import DecisionTreeClassifier
 
+from cxplain._validation import (
+    validate_data,
+    validate_feature_names,
+    validate_predictions,
+)
 from cxplain.base_explainer import BaseExplainer, ExplainedClustering
 
 
@@ -50,15 +53,17 @@ class DecisionTreeExplainer(BaseExplainer):
         self,
         data: NDArray[Shape["* num_obs, * num_features"], Floating],  # type: ignore
         cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
-        feature_names: Optional[List[str]] = None,
+        feature_names: list[str] | None = None,
         **kwargs,
     ):
         super().__init__()
-        self.data = data
-        self.cluster_predictions = cluster_predictions
-        self.tree = DecisionTreeClassifier(**kwargs)
+        self.data = validate_data(data)
         self.num_features = self.data.shape[1]
-        self.feature_names = feature_names
+        self.cluster_predictions = validate_predictions(
+            cluster_predictions, self.data.shape[0]
+        )
+        self.tree = DecisionTreeClassifier(**kwargs)
+        self.feature_names = validate_feature_names(feature_names, self.num_features)
 
     def fit(self):
         """
@@ -111,7 +116,7 @@ class DecisionTreeExplainer(BaseExplainer):
         """
         self._check_fitted()
         feature_importances = self._calculate_global_relevance()
-        return ExplainedClustering(global_relevance=feature_importances.squeeze())
+        return ExplainedClustering(global_relevance=feature_importances.squeeze(axis=0))
 
 
 class RandomForestExplainer(BaseExplainer):
@@ -154,15 +159,17 @@ class RandomForestExplainer(BaseExplainer):
         self,
         data: NDArray[Shape["* num_obs, * num_features"], Floating],  # type: ignore
         cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
-        feature_names: Optional[List[str]] = None,
+        feature_names: list[str] | None = None,
         **kwargs,
     ):
         super().__init__()
-        self.data = data
-        self.cluster_predictions = cluster_predictions
-        self.forest = RandomForestClassifier(**kwargs)
+        self.data = validate_data(data)
         self.num_features = self.data.shape[1]
-        self.feature_names = feature_names
+        self.cluster_predictions = validate_predictions(
+            cluster_predictions, self.data.shape[0]
+        )
+        self.forest = RandomForestClassifier(**kwargs)
+        self.feature_names = validate_feature_names(feature_names, self.num_features)
 
     def fit(self):
         """
@@ -213,4 +220,4 @@ class RandomForestExplainer(BaseExplainer):
         """
         self._check_fitted()
         feature_importances = self._calculate_global_relevance()
-        return ExplainedClustering(global_relevance=feature_importances.squeeze())
+        return ExplainedClustering(global_relevance=feature_importances.squeeze(axis=0))

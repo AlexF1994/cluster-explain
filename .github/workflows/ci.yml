@@ -10,8 +10,8 @@ on:
   workflow_dispatch:
 
 env:
-  PYTHON_VERSION: "3.10"
-  POETRY_VERSION: "1.4.2"
+  PYTHON_VERSION: "3.12"
+  POETRY_VERSION: "2.4.1"
   POETRY_URL: https://install.python-poetry.org
 
 jobs:
@@ -19,10 +19,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
         id: setup_python
@@ -41,15 +41,13 @@ jobs:
 
       - name: cache deps
         id: cache-deps
-        uses: actions/cache@v2
+        uses: actions/cache@v4
         with:
           path: .venv
-          key: pydeps-${{ hashFiles('**/poetry.lock') }}
+          key: pydeps-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ hashFiles('**/poetry.lock') }}
 
       - name: Install dependencies
-        run: |
-          poetry config experimental.new-installer false
-          poetry install --no-interaction --no-root
+        run: poetry install --no-interaction --no-root
         if: steps.cache-deps.outputs.cache-hit != 'true'
 
       - name: Install package
@@ -58,42 +56,40 @@ jobs:
 
       - name: Test with pytest
         run: |
-          poetry run pytest tests --doctest-modules --junitxml=junit/test-results-${{ env.python-version }}.xml --cov=cxplain --cov-report=xml:reports/coverage.xml --cov-report=html:reports/coverage.html
+          poetry run pytest tests --doctest-modules --junitxml=junit/test-results-${{ env.PYTHON_VERSION }}.xml --cov=cxplain --cov-report=xml:reports/coverage.xml --cov-report=html:reports/coverage.html
 
       - name: Upload pytest test results
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
-          name: pytest-results-${{ env.python-version }}
-          path: junit/test-results-${{ env.python-version }}.xml
+          name: pytest-results-${{ env.PYTHON_VERSION }}
+          path: junit/test-results-${{ env.PYTHON_VERSION }}.xml
         if: ${{ always() }}
 
       - name: Upload coverage artifact
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@v4
         with:
           name: coverage-xml
           path: reports/coverage.xml
 
       - name: Upload coverage artifact
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@v4
         with:
           name: coverage-html
           path: reports/coverage.html
 
       - name: Lint with ruff
         run: |
-          # stop the build if there are Python syntax errors or undefined names
-          poetry run ruff --format=github --select=E9,F63,F7,F82 --ignore=F821 --target-version=py38 .
-          # default set of ruff rules with GitHub Annotations
-          poetry run ruff --format=github --ignore=F821 --target-version=py38 .
+          poetry run ruff check --output-format=github --select=E9,F63,F7,F82 --ignore=F821 --target-version=py312 .
+          poetry run ruff check --output-format=github --ignore=F821 --target-version=py312 .
 
   docs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 

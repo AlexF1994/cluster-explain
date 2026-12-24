@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass
-from typing import Dict, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -26,15 +25,15 @@ LEAF_DATA_KEY_X_CENTER_DOT = "X_CENTER_DOT"
 LEAF_DATA_KEY_SPLITTER = "SPLITTER_KEY"
 
 __all__ = [
-    "Tree",
+    "IMM_Cut",
+    "LeafData",
     "Node",
+    "Surrogate_Cut",
+    "Surrogate_Split",
+    "Tree",
     "convert_input",
     "get_min_mistakes_cut",
     "get_min_surrogate_cut",
-    "IMM_Cut",
-    "Surrogate_Cut",
-    "Surrogate_Split",
-    "LeafData",
 ]
 
 
@@ -68,12 +67,12 @@ class Tree:
     def __init__(
         self,
         k: int,
-        max_leaves: Optional[int] = None,
+        max_leaves: int | None = None,
         verbose: int = 0,
         light: bool = True,
         base_tree: str = "IMM",
-        n_jobs: Optional[int] = None,
-        random_state: Optional[int] = None,
+        n_jobs: int | None = None,
+        random_state: int | None = None,
     ) -> None:
         """Initialize the explainable K-means tree.
 
@@ -90,11 +89,11 @@ class Tree:
             ValueError: If max_leaves < k or base_tree is not supported.
         """
         self.k: int = k
-        self.tree: Optional[Node] = None
+        self.tree: Node | None = None
         # refine type for leaf storage
-        self._leaves_data: Dict[Node, LeafData] = {}
+        self._leaves_data: dict[Node, LeafData] = {}
         self.max_leaves: int = k if max_leaves is None else max_leaves
-        self.random_state: Optional[int] = random_state
+        self.random_state: int | None = random_state
         if self.max_leaves < k:
             raise ValueError(
                 f"max_leaves must be greater or equal to k [{self.max_leaves} < {k}]"
@@ -105,7 +104,7 @@ class Tree:
             raise ValueError(f"{base_tree} is not a supported base tree")
         self.base_tree: str = base_tree
         self.n_jobs: int = n_jobs if n_jobs is not None else 1
-        self._feature_importance: Optional[NDArray[np.floating]] = None
+        self._feature_importance: NDArray[np.floating] | None = None
         self.all_centers: NDArray[np.floating] | None = None
 
     def _build_tree(
@@ -114,7 +113,7 @@ class Tree:
         y: NDArray[np.integer],
         valid_centers: NDArray[np.integer],
         valid_cols: NDArray[np.integer],
-    ) -> "Node":
+    ) -> Node:
         """Build a decision tree recursively.
 
         Args:
@@ -190,9 +189,7 @@ class Tree:
 
                 return node
 
-    def fit(
-        self, x_data: NDArray[np.floating], kmeans: Optional[KMeans] = None
-    ) -> "Tree":
+    def fit(self, x_data: NDArray[np.floating], kmeans: KMeans | None = None) -> Tree:
         """Build a threshold tree from training data and a K-means model.
 
         If no model is provided, a new KMeans is trained with n_clusters=k.
@@ -255,7 +252,7 @@ class Tree:
         return self
 
     def fit_predict(
-        self, x_data: NDArray[np.floating], kmeans: Optional[KMeans] = None
+        self, x_data: NDArray[np.floating], kmeans: KMeans | None = None
     ) -> NDArray[np.int32]:
         """Fit the tree and return predicted clusters for x_data.
 
@@ -284,7 +281,7 @@ class Tree:
         return self._predict_subtree(self.tree, x_data)
 
     def _predict_subtree(
-        self, node: "Node", x_data: NDArray[np.floating]
+        self, node: Node, x_data: NDArray[np.floating]
     ) -> NDArray[np.int32]:
         """Recursively predict cluster assignments for the subtree rooted at node."""
         if node.is_leaf():
@@ -347,7 +344,7 @@ class Tree:
         """Return the number of nodes in the threshold tree."""
         return self.__size__(self.tree)
 
-    def __size__(self, node: Optional["Node"]) -> int:
+    def __size__(self, node: Node | None) -> int:
         """Return the number of nodes in the subtree rooted by the given node."""
         if node is None:
             return 0
@@ -360,7 +357,7 @@ class Tree:
         """Return the depth of the threshold tree."""
         return self.__max_depth__(self.tree)
 
-    def __max_depth__(self, node: Optional["Node"]) -> int:
+    def __max_depth__(self, node: Node | None) -> int:
         """Return the depth of the subtree rooted by the given node."""
         if node is None:
             return -1
@@ -377,8 +374,8 @@ class Tree:
             if self.verbose > 1:
                 print(f"expand tree. size {size}/{self.max_leaves}")
 
-            best_splitter: Optional[Surrogate_Split] = None
-            leaf_to_split: Optional[Node] = None
+            best_splitter: Surrogate_Split | None = None
+            leaf_to_split: Node | None = None
             leaf_count = 1
             for leaf in self._leaves_data:
                 if self.verbose > 1:
@@ -390,16 +387,13 @@ class Tree:
                     self._leaves_data[leaf].splitter = self.__expand_leaf__(
                         leaf, all_centers_norm_sqr
                     )
-                leaf_splitter: Optional[Surrogate_Split] = self._leaves_data[
-                    leaf
-                ].splitter
-                if leaf_splitter is not None:
-                    if (
-                        best_splitter is None
-                        or leaf_splitter.cost_gain < best_splitter.cost_gain
-                    ):
-                        best_splitter = leaf_splitter
-                        leaf_to_split = leaf
+                leaf_splitter: Surrogate_Split | None = self._leaves_data[leaf].splitter
+                if leaf_splitter is not None and (
+                    best_splitter is None
+                    or leaf_splitter.cost_gain < best_splitter.cost_gain
+                ):
+                    best_splitter = leaf_splitter
+                    leaf_to_split = leaf
                 leaf_count += 1
             if best_splitter is not None and leaf_to_split is not None:
                 col = best_splitter.col
@@ -435,7 +429,7 @@ class Tree:
                 self.__expand_tree__(size + 1, all_centers_norm_sqr)
 
     def __gather_leaves_data__(
-        self, node: "Node", x_data: NDArray[np.floating], y: NDArray[np.integer]
+        self, node: Node, x_data: NDArray[np.floating], y: NDArray[np.integer]
     ) -> None:
         """Collect data per leaf to enable greedy expansion with surrogate splits."""
         if node.is_leaf():
@@ -453,8 +447,8 @@ class Tree:
             self.__gather_leaves_data__(node.right, x_data[~left_mask], y[~left_mask])  # type: ignore[arg-type]
 
     def __expand_leaf__(
-        self, leaf: "Node", all_centers_norm_sqr: NDArray[np.floating]
-    ) -> Optional["Surrogate_Split"]:
+        self, leaf: Node, all_centers_norm_sqr: NDArray[np.floating]
+    ) -> Surrogate_Split | None:
         """Find the best surrogate split for a given leaf, if any."""
         leaf_data = self._leaves_data[leaf]
         if not np.any(leaf_data.y != leaf.value):
@@ -498,7 +492,7 @@ class Tree:
 
     def __split_leaf__(
         self,
-        leaf: "Node",
+        leaf: Node,
         feature: int,
         value: float,
         left_cluster: int,
@@ -515,7 +509,7 @@ class Tree:
         leaf.right.value = int(right_cluster)
 
     def __fill_stats__(
-        self, node: "Node", x_data: NDArray[np.floating], y: NDArray[np.integer]
+        self, node: Node, x_data: NDArray[np.floating], y: NDArray[np.integer]
     ) -> None:
         """Fill sample counts, mistakes, and feature importance statistics recursively."""
         node.samples = int(x_data.shape[0])
@@ -551,16 +545,16 @@ class Node:
         right (Node | None): Right child node (None for leaf nodes).
     """
 
-    __slots__ = ("feature", "value", "samples", "mistakes", "left", "right")
+    __slots__ = ("feature", "left", "mistakes", "right", "samples", "value")
 
     def __init__(self) -> None:
         """Initialize a new node."""
-        self.feature: Optional[int] = None
-        self.value: Optional[float] = None
-        self.samples: Optional[int] = None
-        self.mistakes: Optional[int] = None
-        self.left: Optional["Node"] = None
-        self.right: Optional["Node"] = None
+        self.feature: int | None = None
+        self.value: float | None = None
+        self.samples: int | None = None
+        self.mistakes: int | None = None
+        self.left: Node | None = None
+        self.right: Node | None = None
 
     def is_leaf(self) -> bool:
         """Check if this node is a leaf node."""
@@ -584,7 +578,7 @@ class LeafData:
     x_data: NDArray[np.floating]
     y: NDArray[np.int32]
     x_center_dot: NDArray[np.floating]
-    splitter: Optional["Surrogate_Split"] = None
+    splitter: Surrogate_Split | None = None
 
 
 def convert_input(data: object) -> NDArray[np.floating]:
@@ -654,8 +648,8 @@ def get_min_mistakes_cut(
     centers: NDArray[np.floating],
     valid_centers: NDArray[np.integer],
     valid_cols: NDArray[np.integer],
-    njobs: Optional[int] = None,
-) -> Optional[IMM_Cut]:
+    njobs: int | None = None,
+) -> IMM_Cut | None:
     """
     Find the feature and threshold that minimize the number of label mistakes.
 
@@ -698,9 +692,7 @@ def get_min_mistakes_cut(
         np.int64
     )
 
-    best_col = -1
-    best_threshold: Optional[float] = None
-    min_mistakes = np.iinfo(np.int64).max
+    best_cut: tuple[int, int, float] | None = None
 
     for col in range(n_features):
         if valid_cols[col] != 1:
@@ -716,14 +708,14 @@ def get_min_mistakes_cut(
         if result is None:
             continue
         threshold, mistakes = result
-        if mistakes < min_mistakes:
-            min_mistakes = mistakes
-            best_col = col
-            best_threshold = threshold
+        candidate = (mistakes, col, threshold)
+        if best_cut is None or candidate < best_cut:
+            best_cut = candidate
 
-    if best_col == -1 or best_threshold is None:
+    if best_cut is None:
         return None
-    return IMM_Cut(col=int(best_col), threshold=float(best_threshold))
+    _, best_col, best_threshold = best_cut
+    return IMM_Cut(col=best_col, threshold=best_threshold)
 
 
 def _prepare_min_mistakes_inputs(
@@ -766,9 +758,8 @@ def _prepare_min_mistakes_inputs(
             "valid_cols must be a 1D array with length equal to the number of features."
         )
 
-    if n_centers > 0:
-        if y.min(initial=0) < 0 or y.max(initial=-1) >= n_centers:
-            raise ValueError("y contains center indices out of range [0, n_centers).")
+    if n_centers > 0 and (y.min(initial=0) < 0 or y.max(initial=-1) >= n_centers):
+        raise ValueError("y contains center indices out of range [0, n_centers).")
 
     return X, y, centers, valid_centers, valid_cols
 
@@ -780,118 +771,86 @@ def _best_threshold_min_mistakes_for_column(
     valid_centers: NDArray[np.int8],
     centers_count: NDArray[np.int64],
     col: int,
-) -> Optional[Tuple[float, int]]:
-    """
-    Compute the best threshold for a single column that minimizes mistakes.
+) -> tuple[float, int] | None:
+    """Compute the minimum-mistake threshold for one column.
+
+    Thresholds and event updates are deterministic. A candidate must put at
+    least one observation and one valid center on each side. Assigned-center
+    coordinates still update for all centers, including masks disabled for the
+    current node, because their observation assignments remain part of the
+    mistake count.
 
     Returns:
-        (best_threshold, min_mistakes) or None if no valid threshold found.
+        (threshold, mistakes), or None when no admissible split exists.
     """
     n_samples = X.shape[0]
     n_centers = centers.shape[0]
     if n_samples < 2:
         return None
 
-    # Stable sort to handle equal values predictably.
+    valid_center_mask = valid_centers.astype(bool)
+    valid_center_count = int(valid_center_mask.sum())
+    if valid_center_count < 2:
+        return None
+
     data_order = np.argsort(X[:, col], kind="mergesort")
-    centers_order = np.argsort(centers[:, col], kind="mergesort")
+    center_order = np.argsort(centers[:, col], kind="mergesort")
+    thresholds = np.unique(np.concatenate((X[:, col], centers[valid_center_mask, col])))
 
-    # Early exit if no valid center
-    if not np.any(valid_centers == 1):
-        return None
+    left_counts = np.zeros(n_centers, dtype=np.int64)
+    points_left = 0
+    valid_centers_left = 0
+    assigned_points_for_left_centers = 0
+    assigned_left_points_for_left_centers = 0
+    data_position = 0
+    center_position = 0
+    best: tuple[int, float] | None = None
 
-    # Any valid threshold must be < maximum valid center value.
-    max_valid_center_val = float(np.max(centers[valid_centers == 1, col]))
+    center_is_left = np.zeros(n_centers, dtype=bool)
+    for threshold in thresholds:
+        while (
+            data_position < n_samples and X[data_order[data_position], col] <= threshold
+        ):
+            observation = int(data_order[data_position])
+            assigned = int(y[observation])
+            left_counts[assigned] += 1
+            points_left += 1
+            if center_is_left[assigned]:
+                assigned_left_points_for_left_centers += 1
+            data_position += 1
 
-    # Sweep state
-    left_centers_count = np.zeros(n_centers, dtype=np.int64)
-    ix = 0  # index over data_order
-    ic = 0  # index over centers_order
+        while (
+            center_position < n_centers
+            and centers[center_order[center_position], col] <= threshold
+        ):
+            center = int(center_order[center_position])
+            center_is_left[center] = True
+            assigned_points_for_left_centers += int(centers_count[center])
+            assigned_left_points_for_left_centers += int(left_counts[center])
+            if valid_center_mask[center]:
+                valid_centers_left += 1
+            center_position += 1
 
-    # Advance to first valid center
-    while ic < n_centers and valid_centers[centers_order[ic]] == 0:
-        ic += 1
-    if ic >= n_centers:
-        return None
+        points_split = 0 < points_left < n_samples
+        centers_split = 0 < valid_centers_left < valid_center_count
+        if not points_split or not centers_split:
+            continue
 
-    threshold = float(centers[centers_order[ic], col])
-    is_center_threshold = True
-    mistakes = 0
-
-    # Accumulate points <= initial threshold
-    while ix < n_samples and X[data_order[ix], col] <= threshold:
-        cidx = int(y[data_order[ix]])
-        left_centers_count[cidx] += 1
-        if centers[cidx, col] >= threshold:
-            mistakes += 1
-        ix += 1
-
-    best_threshold: Optional[float] = None
-    min_mistakes = np.iinfo(np.int64).max
-    valid_found = False
-
-    # Corner case: exactly one point on the right
-    if ix == n_samples - 1:
-        cc_mistakes = 0
-        for c in range(n_centers):
-            if valid_centers[c] and centers[c, col] > threshold:
-                cc_mistakes += int(centers_count[c])
-        last_point_center = int(y[data_order[n_samples - 1]])
-        if centers[last_point_center, col] > threshold:
-            cc_mistakes -= 1
-        if cc_mistakes < min_mistakes:
-            min_mistakes = cc_mistakes
-            best_threshold = threshold
-            valid_found = True
-
-    # Main sweep
-    while ix < n_samples - 1 and ic < n_centers:
-        if threshold >= max_valid_center_val:
-            break
-
-        if not is_center_threshold:
-            # Move one data point to the left partition
-            cidx = int(y[data_order[ix]])
-            left_centers_count[cidx] += 1
-            if centers[cidx, col] >= threshold:
-                mistakes += 1
-            else:
-                mistakes -= 1
-            ix += 1
-        else:
-            # Cross a center: update mistakes by flipping its points
-            center_idx = int(centers_order[ic])
-            mistakes += int(centers_count[center_idx]) - 2 * int(
-                left_centers_count[center_idx]
-            )
-            ic += 1
-            while ic < n_centers and valid_centers[centers_order[ic]] == 0:
-                ic += 1
-
-        prev_threshold = threshold
-
-        # Determine next threshold candidate
-        next_point_val = float(X[data_order[ix], col]) if ix < n_samples else INF
-        next_center_val = (
-            float(centers[centers_order[ic], col]) if ic < n_centers else INF
+        points_left_to_right_centers = (
+            points_left - assigned_left_points_for_left_centers
         )
+        points_right_to_left_centers = (
+            assigned_points_for_left_centers - assigned_left_points_for_left_centers
+        )
+        mistakes = points_left_to_right_centers + points_right_to_left_centers
+        candidate = (int(mistakes), float(threshold))
+        if best is None or candidate < best:
+            best = candidate
 
-        if next_point_val <= next_center_val:
-            threshold = next_point_val
-            is_center_threshold = False
-        else:
-            threshold = next_center_val
-            is_center_threshold = True
-
-        # Record the best distinct threshold so far
-        if prev_threshold != threshold and mistakes < min_mistakes:
-            min_mistakes = mistakes
-            best_threshold = prev_threshold
-            valid_found = True
-
-    if not valid_found or best_threshold is None:
+    if best is None:
         return None
-    return float(best_threshold), int(min_mistakes)
+    mistakes, threshold = best
+    return threshold, mistakes
 
 
 def get_min_surrogate_cut(
@@ -899,8 +858,8 @@ def get_min_surrogate_cut(
     X_center_dot: NDArray[np.floating],
     X_sum_all_center_dot: NDArray[np.floating],
     centers_norm_sqr: NDArray[np.floating],
-    njobs: Optional[int] = None,
-) -> Optional[Surrogate_Cut]:
+    njobs: int | None = None,
+) -> Surrogate_Cut | None:
     """
     Find the feature and threshold that minimize the surrogate (sum-of-costs) objective.
 
@@ -937,7 +896,7 @@ def get_min_surrogate_cut(
         return None
 
     best_col = -1
-    best_threshold: Optional[float] = None
+    best_threshold: float | None = None
     best_cost = INF
     best_left_center = -1
     best_right_center = -1
@@ -1009,7 +968,7 @@ def _best_surrogate_for_column(
     centers_norm_sqr: NDArray[np.floating],
     X_sum_all_center_dot: NDArray[np.floating],
     col: int,
-) -> Optional[Tuple[float, float, int, int]]:
+) -> tuple[float, float, int, int] | None:
     """
     Compute the best surrogate cut for a single column.
 
@@ -1032,7 +991,7 @@ def _best_surrogate_for_column(
     n_left = 1
     n_right = n_samples - 1
 
-    best_threshold: Optional[float] = None
+    best_threshold: float | None = None
     best_cost = INF
     best_left_center = -1
     best_right_center = -1

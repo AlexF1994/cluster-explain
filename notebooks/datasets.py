@@ -1,10 +1,11 @@
-from sklearn import datasets
-from sklearn.preprocessing import MinMaxScaler
 from abc import ABC, abstractmethod
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
+from sklearn import datasets
 from sklearn.cluster import KMeans
+from sklearn.preprocessing import MinMaxScaler
 
 
 class Dataset(ABC):
@@ -33,7 +34,7 @@ class Dataset(ABC):
         features = cleaned_data.iloc[:, 1:]
         feature_names = list(features.columns)
         targets_df = cleaned_data.iloc[:, 0]
-        return cls(targets_df.values, features.values, feature_names, n_clusters)  #
+        return cls(targets_df.values, features.values, feature_names, n_clusters)
 
     def get_scree_plot(self, max_n_cluster=30):
         sse = {}
