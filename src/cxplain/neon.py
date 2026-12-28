@@ -9,8 +9,7 @@ from typing import Literal
 
 import numpy as np
 import pandas as pd
-from nptyping import Floating, Int, NDArray, Shape
-from numpy.typing import NDArray as NumpyArray
+from numpy.typing import NDArray
 
 from cxplain._validation import (
     validate_centers,
@@ -22,7 +21,7 @@ from cxplain.base_explainer import BaseExplainer, ExplainedClustering
 from cxplain.errors import NotFittedError
 
 
-def _is_finite_positive(value: float | NumpyArray[np.floating]) -> bool:
+def _is_finite_positive(value: float | NDArray[np.floating]) -> bool:
     """
     Return whether a scalar or every array element is finite and strictly positive.
     """
@@ -59,11 +58,11 @@ class NeonExplainer(BaseExplainer, ABC):
     the abstract method _init_network for custom network initialization.
 
     Attributes:
-        data (NDArray[Shape["* num_obs, * num_features"], Floating]): Input data for clustering.
-        cluster_centers (NDArray[Shape["* num_clusters, * num_features"], Floating]):
-            Cluster centers for the input data.
-        predictions (NDArray[Shape["* num_obs"], Int]): Cluster predictions for the input data.
-        feature_names (Optional[List[str]]): Optional list of feature names.
+        data (NDArray[np.floating]): Input data, shape (n_obs, n_features).
+        cluster_centers (NDArray[np.floating]): Cluster centers, shape
+            (n_clusters, n_features).
+        predictions (NDArray[np.integer]): Cluster predictions, shape (n_obs,).
+        feature_names (list[str] | None): Optional feature names.
         num_clusters (int): The number of clusters.
         num_features (int): The number of features in the input data.
         networks (List[NeonNetwork]): List of NeonNetwork instances.
@@ -76,9 +75,9 @@ class NeonExplainer(BaseExplainer, ABC):
 
     def __init__(
         self,
-        data: NDArray[Shape["* num_obs, * num_features"], Floating],  # type: ignore
-        cluster_centers: NDArray[Shape["* num_clusters, * num_features"], Floating],  # type: ignore
-        predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
+        data: NDArray[np.floating],  # type: ignore
+        cluster_centers: NDArray[np.floating],  # type: ignore
+        predictions: NDArray[np.integer],  # type: ignore
         feature_names: list[str] | None = None,
         *,
         propagation: Literal["legacy", "new"] = "legacy",
@@ -103,8 +102,8 @@ class NeonExplainer(BaseExplainer, ABC):
         # constant across observations, so compute the squared center norms once
         with _finite_arithmetic("NEON center norms"):
             self._center_norms_sq = np.sum(self.cluster_centers**2, axis=1)
-        self._hidden_layers: NumpyArray[np.floating] | None = None
-        self._outputs: NumpyArray[np.floating] | None = None
+        self._hidden_layers: NDArray[np.floating] | None = None
+        self._outputs: NDArray[np.floating] | None = None
 
     @abstractmethod
     def _init_network(self, index_observation: int) -> KMeansNetwork:
@@ -118,9 +117,9 @@ class KMeansNetwork:
 
     Attributes:
         index_actual (int): The index of the actual cluster.
-        weights (NDArray[Shape["* num_clusters, * num_features"], Floating]): Weights of the neural network.
-        bias (NDArray[Shape["* num_clusters"], Floating]): Bias terms of the neural network.
-        hidden_layer (Optional[NDArray[Shape["* num_clusters"], Floating]]): The hidden layer of the neural network.
+        weights (NDArray[Shape["* num_clusters, * num_features"], Floating]): Weights, shape (n_clusters, n_features).
+        bias (NDArray[Shape["* num_clusters"], Floating]): Bias, shape (n_clusters,).
+        hidden_layer (NDArray[Shape["* num_clusters"], Floating] | None): Margins, shape (n_clusters,).
         output (Optional[float]): The output of the neural network.
         propagation (Literal["legacy", "new"]): Keyword-only propagation rule;
             defaults to legacy for positional-constructor compatibility.
@@ -158,12 +157,12 @@ class KMeansNetwork:
     """
 
     index_actual: int
-    weights: NDArray[Shape["* num_clusters, * num_features"], Floating]  # type: ignore
-    bias: NDArray[Shape["* num_clusters"], Floating]  # type: ignore
-    hidden_layer: NumpyArray[np.floating] | None = None
+    weights: NDArray[np.floating]  # type: ignore
+    bias: NDArray[np.floating]  # type: ignore
+    hidden_layer: NDArray[np.floating] | None = None
     output: float | None = None
     propagation: Literal["legacy", "new"] = field(default="legacy", kw_only=True)
-    midpoints: NumpyArray[np.floating] | None = field(default=None, kw_only=True)
+    midpoints: NDArray[np.floating] | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         """
@@ -184,13 +183,13 @@ class KMeansNetwork:
 
     def forward(
         self,
-        observation: NDArray[Shape["* num_features"], Floating],  # type: ignore
+        observation: NDArray[np.floating],  # type: ignore
     ) -> KMeansNetwork:
         """
         Performs a forward pass of the neuralized K-Means network with the given observation and computes the output.
 
         Args:
-            observation (NDArray[Shape["* num_features"], Floating]): Input observation for the forward pass.
+            observation (NDArray[np.floating]): Input observation, shape (n_features,).
 
         Returns:
             KMeansNetwork: The KMeansNetwork instance after the forward pass.
@@ -214,9 +213,9 @@ class KMeansNetwork:
 
     @staticmethod
     def _decision_outputs(
-        hidden: NumpyArray[np.floating],
-        assigned_clusters: NumpyArray[np.integer],
-    ) -> NumpyArray[np.floating]:
+        hidden: NDArray[np.floating],
+        assigned_clusters: NDArray[np.integer],
+    ) -> NDArray[np.floating]:
         """
         Select each observation's nearest competing margin and validate it.
 
@@ -244,9 +243,9 @@ class KMeansNetwork:
 
     def backward(
         self,
-        observation: NDArray[Shape["* num_features"], Floating],
+        observation: NDArray[np.floating],
         beta: float,  # type: ignore
-    ) -> NDArray[Shape["* num_features"], Floating]:  # type: ignore
+    ) -> NDArray[np.floating]:  # type: ignore
         """
         Performs a backward pass of the neuralized K-Means network and computes feature relevance scores for one
         observation using LRP (Layer-wise Relevance Propagation).
@@ -256,11 +255,11 @@ class KMeansNetwork:
         for batch parity estimate it over the whole dataset using Eq. (3).
 
         Args:
-            observation (NDArray[Shape["* num_features"], Floating]): Input observation for the backward pass.
-            beta: Beta value for the backward pass.
+            observation (NDArray[np.floating]): Input observation, shape (n_features,).
+            beta (float): Stiffness for the backward pass.
 
         Returns:
-            NDArray[Shape["* num_features"], Floating]: Feature relevance scores computed during the backward pass.
+            NDArray[np.floating]: Relevance scores, shape (n_features,).
 
         Example:
 
@@ -279,11 +278,11 @@ class KMeansNetwork:
 
     def _propagate(
         self,
-        observations: NumpyArray[np.floating],
-        hidden: NumpyArray[np.floating],
-        outputs: NumpyArray[np.floating],
+        observations: NDArray[np.floating],
+        hidden: NDArray[np.floating],
+        outputs: NDArray[np.floating],
         beta: float,
-    ) -> NumpyArray[np.floating]:
+    ) -> NDArray[np.floating]:
         """
         Propagate a same-cluster batch through the selected input rule.
 
@@ -309,7 +308,7 @@ class KMeansNetwork:
             np.arange(self.weights.shape[0]) != self.index_actual
         )
         margins = hidden[:, alternatives]
-        propagators: dict[str, Callable[..., NumpyArray[np.floating]]] = {
+        propagators: dict[str, Callable[..., NDArray[np.floating]]] = {
             "legacy": self._legacy_relevance,
             "new": self._new_relevance,
         }
@@ -332,12 +331,12 @@ class KMeansNetwork:
 
     def _legacy_relevance(
         self,
-        observations: NumpyArray[np.floating],
-        margins: NumpyArray[np.floating],
-        outputs: NumpyArray[np.floating],
-        probabilities: NumpyArray[np.floating],
-        alternatives: NumpyArray[np.intp],
-    ) -> NumpyArray[np.floating]:
+        observations: NDArray[np.floating],
+        margins: NDArray[np.floating],
+        outputs: NDArray[np.floating],
+        probabilities: NDArray[np.floating],
+        alternatives: NDArray[np.intp],
+    ) -> NDArray[np.floating]:
         """
         Normalize competing contributions per feature using the legacy formula.
 
@@ -373,12 +372,12 @@ class KMeansNetwork:
 
     def _new_relevance(
         self,
-        observations: NumpyArray[np.floating],
-        margins: NumpyArray[np.floating],
-        outputs: NumpyArray[np.floating],
-        probabilities: NumpyArray[np.floating],
-        alternatives: NumpyArray[np.intp],
-    ) -> NumpyArray[np.floating]:
+        observations: NDArray[np.floating],
+        margins: NDArray[np.floating],
+        outputs: NDArray[np.floating],
+        probabilities: NDArray[np.floating],
+        alternatives: NDArray[np.intp],
+    ) -> NDArray[np.floating]:
         """
         Redistribute each competitor's relevance across features using Eq. (4).
 
@@ -440,11 +439,11 @@ class NeonKMeansExplainer(
         nondiscriminative features correctly receive zero in new mode.
 
     Attributes:
-        data (NDArray[Shape["* num_obs, * num_features"], Floating]): Input data for clustering.
-        cluster_centers (NDArray[Shape["* num_clusters, * num_features"], Floating]): Cluster centers
-                                                                                      for the input data.
-        predictions (NDArray[Shape["* num_obs"], Int]): Cluster predictions for the input data.
-        feature_names (Optional[List[str]]): Optional list of feature names.
+        data (NDArray[np.floating]): Input data, shape (n_obs, n_features).
+        cluster_centers (NDArray[np.floating]): Cluster centers, shape
+            (n_clusters, n_features).
+        predictions (NDArray[np.integer]): Cluster predictions, shape (n_obs,).
+        feature_names (list[str] | None): Optional feature names.
         num_clusters (int): The number of clusters.
         num_features (int): The number of features in the input data.
         networks (List[KMeansNetwork]): List of KMeansNetwork instances for explaining clustering results.

@@ -1,6 +1,6 @@
+import numpy as np
 import pandas as pd
-from nptyping import NDArray, Shape
-from nptyping.typing_ import Floating, Int
+from numpy.typing import NDArray
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.tree import DecisionTreeClassifier
 
@@ -22,8 +22,8 @@ class DecisionTreeExplainer(BaseExplainer):
 
 
     Attributes:
-        data (NDArray[Shape["* num_obs, * num_features"], Floating]): Input data for clustering.
-        cluster_predictions (NDArray[Shape["* num_obs"], Int]): Cluster predictions for the input data.
+        data (NDArray[np.floating]): Input data, shape (n_obs, n_features).
+        cluster_predictions (NDArray[np.integer]): Cluster labels, shape (n_obs,).
         feature_names (Optional[List[str]]): Optional list of feature names.
         tree (DecisionTreeClassifier): Decision tree classifier for feature importance computation.
         num_features (tuple): A tuple containing the number of features in the input data.
@@ -51,8 +51,8 @@ class DecisionTreeExplainer(BaseExplainer):
 
     def __init__(
         self,
-        data: NDArray[Shape["* num_obs, * num_features"], Floating],  # type: ignore
-        cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
+        data: NDArray[np.floating],
+        cluster_predictions: NDArray[np.integer],
         feature_names: list[str] | None = None,
         **kwargs,
     ):
@@ -128,8 +128,8 @@ class RandomForestExplainer(BaseExplainer):
 
 
     Attributes:
-        data (NDArray[Shape["* num_obs, * num_features"], Floating]): Input data for clustering.
-        cluster_predictions (NDArray[Shape["* num_obs"], Int]): Cluster predictions for the input data.
+        data (NDArray[np.floating]): Input data, shape (n_obs, n_features).
+        cluster_predictions (NDArray[np.integer]): Cluster labels, shape (n_obs,).
         feature_names (Optional[List[str]]): Optional list of feature names.
         forest (RandomForestClassifier): Random forest classifier for feature importance computation.
         num_features (int): The number of features in the input data.
@@ -157,8 +157,8 @@ class RandomForestExplainer(BaseExplainer):
 
     def __init__(
         self,
-        data: NDArray[Shape["* num_obs, * num_features"], Floating],  # type: ignore
-        cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
+        data: NDArray[np.floating],
+        cluster_predictions: NDArray[np.integer],
         feature_names: list[str] | None = None,
         **kwargs,
     ):

@@ -1,6 +1,6 @@
+import numpy as np
 import pandas as pd
-from nptyping import NDArray, Shape
-from nptyping.typing_ import Floating, Int
+from numpy.typing import NDArray
 
 from cxplain._validation import (
     validate_centers,
@@ -17,10 +17,9 @@ class GradientExplainer(BaseExplainer):
     Explain clustering results using pointwise gradient of the cluster dissimilarity measure.
 
     Attributes:
-        data (NDArray[Shape["* num_obs, * num_features"], Floating]): Input data for clustering.
-        cluster_centers (NDArray[Shape["* num_clusters, * num_features"], Floating]): Cluster centers
-                                                                                      for the input data.
-        cluster_predictions (NDArray[Shape["* num_obs"], Int]): Cluster predictions for the input data.
+        data (NDArray[np.floating]): Input data for clustering, shape (n_obs, n_features).
+        cluster_centers (NDArray[np.floating]): Cluster centers, shape (n_clusters, n_features).
+        cluster_predictions (NDArray[np.integer]): Cluster indices, shape (n_obs,).
         metric (Optional[Type[Metric]]): Metric class for distance and gradient calculations
                                          (default is EuclideanMetric).
         enable_abs_calculation (bool): Flag to enable/disable absolute value calculation for relevance scores.
@@ -60,9 +59,9 @@ class GradientExplainer(BaseExplainer):
 
     def __init__(
         self,
-        data: NDArray[Shape["* num_obs, * num_features"], Floating],  # type: ignore
-        cluster_centers: NDArray[Shape["* num_clusters, * num_features"], Floating],  # type: ignore
-        cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
+        data: NDArray[np.floating],
+        cluster_centers: NDArray[np.floating],
+        cluster_predictions: NDArray[np.integer],
         metric: type[Metric] | None = None,
         enable_abs_calculation: bool = True,
         feature_names: list[str] | None = None,

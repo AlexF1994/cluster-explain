@@ -2,8 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from nptyping import NDArray, Shape
-from nptyping.typing_ import Floating, Int
+from numpy.typing import NDArray
 from shap import TreeExplainer
 from sklearn.ensemble import RandomForestClassifier
 
@@ -34,8 +33,8 @@ class ShapExplainer(BaseExplainer):
         follow https://shap.readthedocs.io/en/stable/generated/shap.TreeExplainer.html.
 
     Attributes:
-        data (NDArray[Shape["* num_obs, * num_features"], Floating]): Input data for clustering.
-        cluster_predictions (NDArray[Shape["* num_obs"], Int]): Cluster predictions for the input data.
+        data (NDArray[np.floating]): Input data, shape (n_obs, n_features).
+        cluster_predictions (NDArray[np.integer]): Cluster labels, shape (n_obs,).
         feature_names (Optional[List[str]]): Optional list of feature names.
         num_features (int): The number of features in the input data.
         forest (RandomForestClassifier): Random Forest classifier used for SHAP value calculation.
@@ -49,7 +48,7 @@ class ShapExplainer(BaseExplainer):
             Computes pointwise feature relevance scores using SHAP values.
 
         - _get_relevant_shap_values(shap_values, class_indices)
-            -> NDArray[Shape["* num_obs, * num_features"], Floating]:
+            -> NDArray[np.floating]:
             Extracts only the SHAP values of to the assigned cluster for each observation.
 
         - _calculate_cluster_relevance(self, pointwise_scores) -> pd.DataFrame:
@@ -76,8 +75,8 @@ class ShapExplainer(BaseExplainer):
 
     def __init__(
         self,
-        data: NDArray[Shape["* num_obs, * num_features"], Floating],  # type: ignore
-        cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
+        data: NDArray[np.floating],
+        cluster_predictions: NDArray[np.integer],
         feature_names: list[str] | None = None,
         **kwargs,
     ):
@@ -150,11 +149,9 @@ class ShapExplainer(BaseExplainer):
 
     @staticmethod
     def _get_relevant_shap_values(
-        shap_values: NDArray[
-            Shape["* num_obs, * num_features, * num_cluster"], Floating  # type: ignore
-        ],
-        class_indices: NDArray[Shape["* num_obs"], Int],  # type: ignore
-    ):
+        shap_values: NDArray[np.floating],
+        class_indices: NDArray[np.integer],
+    ) -> NDArray[np.floating]:
         """
         Extract the assigned class's SHAP values using encoded output positions.
 
@@ -164,7 +161,7 @@ class ShapExplainer(BaseExplainer):
                 (n_obs,). These are not the original cluster labels.
 
         Returns:
-            NDArray[Shape["* num_obs, * num_features"], Floating]: Relevant SHAP values.
+            NDArray[np.floating]: Relevant SHAP values, shape (n_obs, n_features).
 
         Example:
 

@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 
 import numpy as np
-from nptyping import NDArray
+from numpy.typing import NDArray
 
 from cxplain.errors import MetricNotImplementedError
 
@@ -42,7 +42,9 @@ class ManhattenMetric(Metric):
     """
 
     @staticmethod
-    def calculate(x: NDArray, y: NDArray) -> NDArray:
+    def calculate(
+        x: NDArray[np.floating], y: NDArray[np.floating]
+    ) -> NDArray[np.floating]:
         """
         Calculate pointwise Manhattan distance between x and y.
 
@@ -63,7 +65,9 @@ class ManhattenMetric(Metric):
         return abs(x - y)
 
     @staticmethod
-    def calculate_gradient(x: NDArray, y: NDArray) -> NDArray:
+    def calculate_gradient(
+        x: NDArray[np.floating], y: NDArray[np.floating]
+    ) -> NDArray[np.floating]:
         """
         Calculate the pointwise gradient between x and y of the Manhatten distance with respect to x.
 
@@ -94,7 +98,9 @@ class EuclideanMetric(Metric):
     """
 
     @staticmethod
-    def calculate(x: NDArray, y: NDArray) -> NDArray:
+    def calculate(
+        x: NDArray[np.floating], y: NDArray[np.floating]
+    ) -> NDArray[np.floating]:
         """
         Calculate pointwise Euclidean distance between x and y.
 
@@ -115,7 +121,9 @@ class EuclideanMetric(Metric):
         return (x - y) ** 2
 
     @staticmethod
-    def calculate_gradient(x: NDArray, y: NDArray) -> NDArray:
+    def calculate_gradient(
+        x: NDArray[np.floating], y: NDArray[np.floating]
+    ) -> NDArray[np.floating]:
         """
         Calculate the gradient of pointwise Euclidean distance between x and y with respect to x.
 

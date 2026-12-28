@@ -1,6 +1,6 @@
+import numpy as np
 import pandas as pd
-from nptyping import NDArray, Shape
-from nptyping.typing_ import Floating
+from numpy.typing import NDArray
 from sklearn.cluster import KMeans
 from sklearn.utils.validation import check_is_fitted
 
@@ -19,7 +19,7 @@ class ExKMCExplainer(BaseExplainer):
 
 
     Attributes:
-        data (NDArray[Shape["* num_obs, * num_features"], Floating]): Input data for clustering.
+        data (NDArray[np.floating]): Input data, shape (n_obs, n_features).
         kmeans (KMeans): A fitted K-Means clustering model.
         feature_names (Optional[List[str]]): Optional list of feature names.
         tree (Tree): ExKMC explainer for feature importance computation.
@@ -47,7 +47,7 @@ class ExKMCExplainer(BaseExplainer):
 
     def __init__(
         self,
-        data: NDArray[Shape["* num_obs, * num_features"], Floating],  # type: ignore
+        data: NDArray[np.floating],
         kmeans_fitted: KMeans,
         feature_names: list[str] | None = None,
         **kwargs,

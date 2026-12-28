@@ -14,7 +14,6 @@ dependencies = [
     "scikit-learn>=1.9.0,<2.0.0",
     "pandas>=3.0.5,<4.0.0",
     "numpy>=1.26,<2.0",
-    "nptyping>=2.5.0,<3.0.0",
     "shap<0.52",
     "seaborn>=0.13.2,<0.14.0",
 ]
@@ -84,6 +83,7 @@ exclude = [
     "dist",
     "node_modules",
     "venv",
+    "notebooks",
 ]
 target-version = "py312"
 

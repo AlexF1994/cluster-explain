@@ -4,8 +4,7 @@ from typing import cast
 
 import numpy as np
 import pandas as pd
-from nptyping import NDArray, Shape
-from nptyping.typing_ import Floating, Int
+from numpy.typing import NDArray
 
 from cxplain._validation import (
     validate_centers,
@@ -44,16 +43,16 @@ class XkmExplainer(BaseExplainer):
         preserves the existing fit-time distance tensor.
 
     Attributes:
-        data (NDArray[Shape["* num_obs, * num_features"], Floating]): Input data for clustering.
-        cluster_centers (NDArray[Shape["* num_clusters, * num_features"], Floating]): Cluster centers.
+        data (NDArray[np.floating]): Input data, shape (n_obs, n_features).
+        cluster_centers (NDArray[np.floating]): Centers, shape (n_clusters, n_features).
         flavour (str): One of "next_best", "all", "within_scatter", or "scatter_ratio".
         distance_metric (str): Distance metric used for calculating feature-wise distances, either "euclidean"
                                or "manhatten".
-        cluster_predictions (NDArray[Shape["* num_obs"], Int]): Cluster predictions for the input data.
+        cluster_predictions (NDArray[np.integer]): Cluster indices, shape (n_obs,).
         feature_names (Optional[List[str]]): Optional list of feature names.
         num_features (int): The number of features in the input data.
-        feature_wise_distance_matrix (NDArray[Shape["* num_obs, * num_clusters,* num_features"], Floating]):
-            Feature-wise distance matrix.
+        feature_wise_distance_matrix (NDArray[np.floating]): Distances, shape
+            (n_obs, n_clusters, n_features).
         chunk_size (int | None): Maximum observations per batch when chunking is enabled.
 
     Methods:
@@ -61,7 +60,7 @@ class XkmExplainer(BaseExplainer):
             Fits the explainer by calculating the feature-wise distance matrix making it ready for use.
 
         - _calculate_feature_wise_distance_matrix(self)
-            -> NDArray[Shape["* num_obs, * num_clusters, * num_features"], Floating]:
+            -> NDArray[np.floating]:
             Calculates the feature-wise distance matrix.
 
         - _calculate_pointwise_relevance(self) -> pd.DataFrame:
@@ -95,11 +94,11 @@ class XkmExplainer(BaseExplainer):
 
     def __init__(
         self,
-        data: NDArray[Shape["* num_obs, * num_features"], Floating],  # type: ignore
-        cluster_centers: NDArray[Shape["* num_clusters, * num_features"], Floating],  # type: ignore
+        data: NDArray[np.floating],
+        cluster_centers: NDArray[np.floating],
         flavour: str,
         distance_metric: str,
-        cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
+        cluster_predictions: NDArray[np.integer],
         feature_names: list[str] | None = None,
         chunk_size: int | None = None,
     ):
@@ -129,15 +128,14 @@ class XkmExplainer(BaseExplainer):
 
     def _calculate_feature_wise_distance_matrix(
         self,
-    ) -> NDArray[Shape["* num_obs, * num_clusters, * num_features"], Floating]:  # type: ignore
+    ) -> NDArray[np.floating]:
         """
         Calculates the feature-wise distance matrix of every feature of every observation to
         the corresponding feature coordinate of every cluster.
 
         Returns:
-            NDArray[Shape["* num_obs, * num_clusters, * num_features"], Floating]: A distance tensor of shape
-                                                                                   num_observations x num_clusters x
-                                                                                   num_features.
+            NDArray[np.floating]: Distance tensor, shape
+                (n_obs, n_clusters, n_features).
 
         Example:
 
@@ -150,7 +148,7 @@ class XkmExplainer(BaseExplainer):
             self.cluster_centers[None, :, :], self.data[:, None, :]
         )
 
-    def _calculate_assigned_feature_wise_distances(self) -> NDArray:
+    def _calculate_assigned_feature_wise_distances(self) -> NDArray[np.floating]:
         distance_metric = get_distance_metric(self.distance_metric)
         assigned_centers = self.cluster_centers[self.cluster_predictions]
         return distance_metric.calculate(assigned_centers, self.data)
@@ -353,9 +351,9 @@ class BaseXkmFlavour(ABC):
     @abstractmethod
     def _calculate_pointwise_relevance(
         self,
-        feature_wise_distance_matrix: NDArray,
-        cluster_predictions: NDArray,
-        cluster_counts: NDArray | None = None,
+        feature_wise_distance_matrix: NDArray[np.floating],
+        cluster_predictions: NDArray[np.integer],
+        cluster_counts: NDArray[np.integer] | None = None,
     ) -> pd.DataFrame:
         pass
 
@@ -386,11 +384,9 @@ class XkmNextBestFlavour(BaseXkmFlavour):
 
     @staticmethod
     def _best_calc(
-        feature_wise_distance_matrix: NDArray[
-            Shape["* num_obs, * num_clusters, * num_features"], Floating  # type: ignore
-        ],
-        cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
-    ) -> tuple[NDArray, NDArray]:  # TODO: needs refactoring
+        feature_wise_distance_matrix: NDArray[np.floating],
+        cluster_predictions: NDArray[np.integer],
+    ) -> tuple[NDArray[np.floating], NDArray[np.floating]]:  # TODO: needs refactoring
         """
         Find the "next best" alternative clusters for each feature and observation.
 
@@ -401,9 +397,8 @@ class XkmNextBestFlavour(BaseXkmFlavour):
                 Assigned clusters for each observation.
 
         Returns:
-            Tuple[NDArray, NDArray]: A tuple of two NDArrays, where the first contains the feature-based distances
-            to the assigned cluster and the second contains the feature-based distances
-            to the "next best" alternative cluster.
+            tuple[NDArray[np.floating], NDArray[np.floating]]: Assigned and next-best
+            distances, each with shape (n_obs, n_features).
         """
         distance_matrix = np.asarray(feature_wise_distance_matrix, dtype=float)
 
@@ -424,34 +419,32 @@ class XkmNextBestFlavour(BaseXkmFlavour):
 
     def _calculate_pointwise_relevance(
         self,
-        feature_wise_distance_matrix: NDArray[
-            Shape["* num_obs, * num_clusters, * num_features"], Floating  # type: ignore
-        ],
-        cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
-        cluster_counts: NDArray | None = None,
+        feature_wise_distance_matrix: NDArray[np.floating],
+        cluster_predictions: NDArray[np.integer],
+        cluster_counts: NDArray[np.integer] | None = None,
     ) -> pd.DataFrame:  # TODO: needs refactoring
         """
-        Calculate pointwise feature relevance using the distance to the
-        "next best" cluster for each feature and observation.
+            Calculate pointwise feature relevance using the distance to the
+            "next best" cluster for each feature and observation.
 
-        Args:
-            feature_wise_distance_matrix (NDArray[Shape["* num_obs, * num_clusters, * num_features"], Floating]):
-                Feature-wise distance matrix of every feature to every cluster for each observation.
-            cluster_predictions (NDArray[Shape["* num_obs"], Int]):
-                Assigned clusters for each observation.
+            Args:
+                feature_wise_distance_matrix (NDArray[Shape["* num_obs, * num_clusters, * num_features"], Floating]):
+                    Feature-wise distance matrix of every feature to every cluster for each observation.
+                cluster_predictions (NDArray[Shape["* num_obs"], Int]):
+                    Assigned clusters for each observation.
 
-        Returns:
-            pd.DataFrame: A DataFrame containing pointwise feature relevance scores.
+            Returns:
+                pd.DataFrame: A DataFrame containing pointwise feature relevance scores.
 
-        Example:
+            Example:
 
-        >>> # Create an instance of XkmNextBestFlavour
-        >>> xkm_flavour = XkmNextBestFlavour()
-        >>> # Prepare feature-wise distance matrix and cluster predictions
-        >>> feature_wise_distance_matrix = np.array(...)  # Replace with your data
-        >>> cluster_predictions = np.array(...)  # Replace with your data
-        >>> # Calculate pointwise feature relevance using the "Next Best" method
-        >>> relevance_matrix = xkm_flavour._calculate_pointwise_relevance(
+            >>> # Create an instance of XkmNextBestFlavour
+            >>> xkm_flavour = XkmNextBestFlavour()
+            >>> # Prepare feature-wise distance matrix and cluster predictions
+            >>> feature_wise_distance_matrix = np.array(...)  # Replace with your data
+            >>> cluster_predictions = np.array(...)  # Replace with your data
+            >>> # Calculate pointwise feature relevance using the "Next Best" method
+            >>> relevance_matrix = xkm_flavour._calculate_pointwise_relevance(
         ...     feature_wise_distance_matrix, cluster_predictions
         ... )
         """
@@ -493,34 +486,32 @@ class XkmAllFlavour(BaseXkmFlavour):
 
     def _calculate_pointwise_relevance(
         self,
-        feature_wise_distance_matrix: NDArray[
-            Shape["* num_obs, * num_clusters, * num_features"], Floating  # type: ignore
-        ],
-        cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
-        cluster_counts: NDArray | None = None,
+        feature_wise_distance_matrix: NDArray[np.floating],
+        cluster_predictions: NDArray[np.integer],
+        cluster_counts: NDArray[np.integer] | None = None,
     ) -> pd.DataFrame:
         """
-        Calculate pointwise feature relevances using the distance to all clusters
-        for each feature and observation.
+            Calculate pointwise feature relevances using the distance to all clusters
+            for each feature and observation.
 
-        Args:
-            feature_wise_distance_matrix (NDArray[Shape["* num_obs, * num_clusters, * num_features"], Floating]):
-                Feature-wise distance matrix of every feature to every cluster for each observation.
-            cluster_predictions (NDArray[Shape["* num_obs"], Int]):
-                Assigned clusters for each observation.
+            Args:
+                feature_wise_distance_matrix (NDArray[Shape["* num_obs, * num_clusters, * num_features"], Floating]):
+                    Feature-wise distance matrix of every feature to every cluster for each observation.
+                cluster_predictions (NDArray[Shape["* num_obs"], Int]):
+                    Assigned clusters for each observation.
 
-        Returns:
-            pd.DataFrame: A DataFrame containing pointwise feature relevance scores.
+            Returns:
+                pd.DataFrame: A DataFrame containing pointwise feature relevance scores.
 
-        Example:
+            Example:
 
-        >>> # Create an instance of XkmAllFlavour
-        >>> xkm_flavour = XkmAllFlavour()
-        >>> # Prepare feature-wise distance matrix and cluster predictions
-        >>> feature_wise_distance_matrix = np.array(...)  # Replace with your data
-        >>> cluster_predictions = np.array(...)  # Replace with your data
-        >>> # Calculate pointwise feature relevance using the "All Features" method
-        >>> relevance_matrix = xkm_flavour._calculate_pointwise_relevance(
+            >>> # Create an instance of XkmAllFlavour
+            >>> xkm_flavour = XkmAllFlavour()
+            >>> # Prepare feature-wise distance matrix and cluster predictions
+            >>> feature_wise_distance_matrix = np.array(...)  # Replace with your data
+            >>> cluster_predictions = np.array(...)  # Replace with your data
+            >>> # Calculate pointwise feature relevance using the "All Features" method
+            >>> relevance_matrix = xkm_flavour._calculate_pointwise_relevance(
         ...     feature_wise_distance_matrix, cluster_predictions
         ... )
         """
@@ -564,11 +555,9 @@ class XkmWithinScatterFlavour(BaseXkmFlavour):
 
     def _calculate_pointwise_relevance(
         self,
-        feature_wise_distance_matrix: NDArray[
-            Shape["* num_obs, * num_clusters, * num_features"], Floating  # type: ignore
-        ],
-        cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
-        cluster_counts: NDArray | None = None,
+        feature_wise_distance_matrix: NDArray[np.floating],
+        cluster_predictions: NDArray[np.integer],
+        cluster_counts: NDArray[np.integer] | None = None,
     ) -> pd.DataFrame:
         """
             Calculate pointwise feature relevances using the contribution to the within scatter of the
@@ -634,34 +623,32 @@ class XkmScatterRatioFlavour(BaseXkmFlavour):
 
     def _calculate_pointwise_relevance(
         self,
-        feature_wise_distance_matrix: NDArray[
-            Shape["* num_obs, * num_clusters, * num_features"], Floating  # type: ignore
-        ],
-        cluster_predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
-        cluster_counts: NDArray | None = None,
+        feature_wise_distance_matrix: NDArray[np.floating],
+        cluster_predictions: NDArray[np.integer],
+        cluster_counts: NDArray[np.integer] | None = None,
     ) -> pd.DataFrame:
         """
-        Calculate pointwise feature relevances using the distance to all clusters
-        for each feature and observation.
+            Calculate pointwise feature relevances using the distance to all clusters
+            for each feature and observation.
 
-        Args:
-            feature_wise_distance_matrix (NDArray[Shape["* num_obs, * num_clusters, * num_features"], Floating]):
-                Feature-wise distance matrix of every feature to every cluster for each observation.
-            cluster_predictions (NDArray[Shape["* num_obs"], Int]):
-                Assigned clusters for each observation.
+            Args:
+                feature_wise_distance_matrix (NDArray[Shape["* num_obs, * num_clusters, * num_features"], Floating]):
+                    Feature-wise distance matrix of every feature to every cluster for each observation.
+                cluster_predictions (NDArray[Shape["* num_obs"], Int]):
+                    Assigned clusters for each observation.
 
-        Returns:
-            pd.DataFrame: A DataFrame containing pointwise feature relevance scores.
+            Returns:
+                pd.DataFrame: A DataFrame containing pointwise feature relevance scores.
 
-        Example:
+            Example:
 
-        >>> # Create an instance of XkmAllFlavour
-        >>> xkm_flavour = XkmAllFlavour()
-        >>> # Prepare feature-wise distance matrix and cluster predictions
-        >>> feature_wise_distance_matrix = np.array(...)  # Replace with your data
-        >>> cluster_predictions = np.array(...)  # Replace with your data
-        >>> # Calculate pointwise feature relevance using the "All Features" method
-        >>> relevance_matrix = xkm_flavour._calculate_pointwise_relevance(
+            >>> # Create an instance of XkmAllFlavour
+            >>> xkm_flavour = XkmAllFlavour()
+            >>> # Prepare feature-wise distance matrix and cluster predictions
+            >>> feature_wise_distance_matrix = np.array(...)  # Replace with your data
+            >>> cluster_predictions = np.array(...)  # Replace with your data
+            >>> # Calculate pointwise feature relevance using the "All Features" method
+            >>> relevance_matrix = xkm_flavour._calculate_pointwise_relevance(
         ...     feature_wise_distance_matrix, cluster_predictions
         ... )
         """
