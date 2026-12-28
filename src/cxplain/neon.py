@@ -1,14 +1,54 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from statistics import mean
-from typing import List, Optional
+from typing import Literal
 
 import numpy as np
 import pandas as pd
-from nptyping import Floating, Int, NDArray, Shape
+from numpy.typing import NDArray
 
+from cxplain._validation import (
+    validate_centers,
+    validate_data,
+    validate_feature_names,
+    validate_predictions,
+)
 from cxplain.base_explainer import BaseExplainer, ExplainedClustering
 from cxplain.errors import NotFittedError
+
+
+def _is_finite_positive(value: float | NDArray[np.floating]) -> bool:
+    """
+    Return whether a scalar or every array element is finite and strictly positive.
+    """
+    return bool(np.isfinite(value).all() and (np.asarray(value) > 0).all())
+
+
+@contextmanager
+def _finite_arithmetic(quantity: str) -> Iterator[None]:
+    """
+    Translate invalid arithmetic to a contextual error without changing NumPy settings.
+
+    Args:
+        quantity (str): Calculation name used in the error message.
+
+    Yields:
+        None: The caller's calculation, with overflow, invalid and divide errors raised.
+
+    Raises:
+        ValueError: If the calculation raises FloatingPointError; the cause is preserved.
+    """
+    with np.errstate(over="raise", invalid="raise", divide="raise"):
+        try:
+            yield
+        except FloatingPointError as error:
+            raise ValueError(
+                f"{quantity} cannot be represented as finite float64 values."
+            ) from error
 
 
 class NeonExplainer(BaseExplainer, ABC):
@@ -18,11 +58,11 @@ class NeonExplainer(BaseExplainer, ABC):
     the abstract method _init_network for custom network initialization.
 
     Attributes:
-        data (NDArray[Shape["* num_obs, * num_features"], Floating]): Input data for clustering.
-        cluster_centers (NDArray[Shape["* num_clusters, * num_features"], Floating]):
-            Cluster centers for the input data.
-        predictions (NDArray[Shape["* num_obs"], Int]): Cluster predictions for the input data.
-        feature_names (Optional[List[str]]): Optional list of feature names.
+        data (NDArray[np.floating]): Input data, shape (n_obs, n_features).
+        cluster_centers (NDArray[np.floating]): Cluster centers, shape
+            (n_clusters, n_features).
+        predictions (NDArray[np.integer]): Cluster predictions, shape (n_obs,).
+        feature_names (list[str] | None): Optional feature names.
         num_clusters (int): The number of clusters.
         num_features (int): The number of features in the input data.
         networks (List[NeonNetwork]): List of NeonNetwork instances.
@@ -35,22 +75,38 @@ class NeonExplainer(BaseExplainer, ABC):
 
     def __init__(
         self,
-        data: NDArray[Shape["* num_obs, * num_features"], Floating],  # type: ignore
-        cluster_centers: NDArray[Shape["* num_clusters, * num_features"], Floating],  # type: ignore
-        predictions: NDArray[Shape["* num_obs"], Int],  # type: ignore
-        feature_names: Optional[List[str]] = None,
-    ):
+        data: NDArray[np.floating],  # type: ignore
+        cluster_centers: NDArray[np.floating],  # type: ignore
+        predictions: NDArray[np.integer],  # type: ignore
+        feature_names: list[str] | None = None,
+        *,
+        propagation: Literal["legacy", "new"] = "legacy",
+    ) -> None:
         super().__init__()
-        self.cluster_centers = cluster_centers
-        self.num_clusters = self.cluster_centers.shape[0]
-        self.data = data
-        self.predictions = predictions
-        self.feature_names = feature_names
+        if propagation not in ("legacy", "new"):
+            raise ValueError(
+                f"Unknown propagation {propagation!r}; expected 'legacy' or 'new'."
+            )
+        self.propagation = propagation
+        self.data = validate_data(data)
         self.num_features = self.data.shape[1]
-        self.networks = []
+        self.cluster_centers = validate_centers(
+            cluster_centers, self.num_features, min_clusters=2
+        )
+        self.num_clusters = self.cluster_centers.shape[0]
+        self.predictions = validate_predictions(
+            predictions, self.data.shape[0], self.num_clusters
+        )
+        self.feature_names = validate_feature_names(feature_names, self.num_features)
+        self.networks: list[KMeansNetwork] = []
+        # constant across observations, so compute the squared center norms once
+        with _finite_arithmetic("NEON center norms"):
+            self._center_norms_sq = np.sum(self.cluster_centers**2, axis=1)
+        self._hidden_layers: NDArray[np.floating] | None = None
+        self._outputs: NDArray[np.floating] | None = None
 
     @abstractmethod
-    def _init_network(self):
+    def _init_network(self, index_observation: int) -> KMeansNetwork:
         pass
 
 
@@ -61,10 +117,16 @@ class KMeansNetwork:
 
     Attributes:
         index_actual (int): The index of the actual cluster.
-        weights (NDArray[Shape["* num_clusters, * num_features"], Floating]): Weights of the neural network.
-        bias (NDArray[Shape["* num_clusters"], Floating]): Bias terms of the neural network.
-        hidden_layer (Optional[NDArray[Shape["* num_clusters"], Floating]]): The hidden layer of the neural network.
+        weights (NDArray[Shape["* num_clusters, * num_features"], Floating]): Weights, shape (n_clusters, n_features).
+        bias (NDArray[Shape["* num_clusters"], Floating]): Bias, shape (n_clusters,).
+        hidden_layer (NDArray[Shape["* num_clusters"], Floating] | None): Margins, shape (n_clusters,).
         output (Optional[float]): The output of the neural network.
+        propagation (Literal["legacy", "new"]): Keyword-only propagation rule;
+            defaults to legacy for positional-constructor compatibility.
+        midpoints (NDArray[np.floating] | None): Centroid midpoints, shape
+            (n_clusters, n_features), required in new mode. They must come
+            from the same centroids as weights and bias; those quantities alone
+            do not uniquely identify the midpoints.
 
     Methods:
         - forward(self, observation) -> KMeansNetwork:
@@ -95,19 +157,39 @@ class KMeansNetwork:
     """
 
     index_actual: int
-    weights: NDArray[Shape["* num_clusters, * num_features"], Floating]  # type: ignore
-    bias: NDArray[Shape["* num_clusters"], Floating]  # type: ignore
-    hidden_layer: Optional[NDArray[Shape["* num_clusters"], Floating]] = None  # type: ignore
-    output: Optional[float] = None
+    weights: NDArray[np.floating]  # type: ignore
+    bias: NDArray[np.floating]  # type: ignore
+    hidden_layer: NDArray[np.floating] | None = None
+    output: float | None = None
+    propagation: Literal["legacy", "new"] = field(default="legacy", kw_only=True)
+    midpoints: NDArray[np.floating] | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        """
+        Validate propagation choice and the new mode's required geometry.
+        """
+        if self.propagation not in ("legacy", "new"):
+            raise ValueError(
+                f"Unknown propagation {self.propagation!r}; expected 'legacy' or 'new'."
+            )
+        if self.propagation == "new":
+            if self.midpoints is None:
+                raise ValueError("New propagation requires centroid midpoints.")
+            self.midpoints = validate_data(self.midpoints, "midpoints")
+            if self.midpoints.shape != self.weights.shape:
+                raise ValueError(
+                    "midpoints must have the same shape as weights (k, n_features)."
+                )
 
     def forward(
-        self, observation: NDArray[Shape["* num_features"], Floating]  # type: ignore
-    ) -> "KMeansNetwork":
+        self,
+        observation: NDArray[np.floating],  # type: ignore
+    ) -> KMeansNetwork:
         """
         Performs a forward pass of the neuralized K-Means network with the given observation and computes the output.
 
         Args:
-            observation (NDArray[Shape["* num_features"], Floating]): Input observation for the forward pass.
+            observation (NDArray[np.floating]): Input observation, shape (n_features,).
 
         Returns:
             KMeansNetwork: The KMeansNetwork instance after the forward pass.
@@ -118,23 +200,66 @@ class KMeansNetwork:
         >>> observation = np.random.rand(2)  # Input observation
         >>> network.forward(observation)
         """
-        self.hidden_layer = self.weights.dot(observation) + self.bias
-        self.output = np.amin(np.delete(self.hidden_layer, self.index_actual))
+        if self.weights.shape[0] < 2:
+            raise ValueError("NEON requires at least 2 cluster centers.")
+        with _finite_arithmetic("NEON margins"):
+            hidden = self.weights.dot(observation) + self.bias
+        output = float(
+            self._decision_outputs(hidden[None, :], np.array([self.index_actual]))[0]
+        )
+        self.hidden_layer = hidden
+        self.output = output
         return self
 
+    @staticmethod
+    def _decision_outputs(
+        hidden: NDArray[np.floating],
+        assigned_clusters: NDArray[np.integer],
+    ) -> NDArray[np.floating]:
+        """
+        Select each observation's nearest competing margin and validate it.
+
+        Args:
+            hidden (NDArray[np.floating]): Computed margins, shape (n_obs, k).
+            assigned_clusters (NDArray[np.integer]): Assigned indices, shape (n_obs,).
+
+        Returns:
+            NDArray[np.floating]: Positive decision margins, shape (n_obs,).
+
+        Raises:
+            ValueError: If margins are nonfinite or an assignment is tied or incorrect.
+        """
+        if not np.isfinite(hidden).all():
+            raise ValueError(
+                "NEON margins cannot be represented as finite float64 values."
+            )
+        alternatives = np.arange(hidden.shape[1])[None, :] != assigned_clusters[:, None]
+        outputs = hidden.min(axis=1, where=alternatives, initial=np.inf)
+        if not _is_finite_positive(outputs):
+            raise ValueError(
+                "NEON requires finite positive margins: ties and non-nearest assignments are undefined."
+            )
+        return outputs
+
     def backward(
-        self, observation: NDArray[Shape["* num_features"], Floating], beta: float  # type: ignore
-    ) -> NDArray[Shape["* num_features"], Floating]:  # type: ignore
+        self,
+        observation: NDArray[np.floating],
+        beta: float,  # type: ignore
+    ) -> NDArray[np.floating]:  # type: ignore
         """
         Performs a backward pass of the neuralized K-Means network and computes feature relevance scores for one
         observation using LRP (Layer-wise Relevance Propagation).
 
+        New mode uses Eq. (4) and the stored centroid midpoints. Legacy mode
+        retains competitor-normalized propagation. Both use the caller's beta;
+        for batch parity estimate it over the whole dataset using Eq. (3).
+
         Args:
-            observation (NDArray[Shape["* num_features"], Floating]): Input observation for the backward pass.
-            beta: Beta value for the backward pass.
+            observation (NDArray[np.floating]): Input observation, shape (n_features,).
+            beta (float): Stiffness for the backward pass.
 
         Returns:
-            NDArray[Shape["* num_features"], Floating]: Feature relevance scores computed during the backward pass.
+            NDArray[np.floating]: Relevance scores, shape (n_features,).
 
         Example:
 
@@ -144,40 +269,134 @@ class KMeansNetwork:
         """
         self._check_forward_pass()
 
-        num_clusters = self.hidden_layer.shape[0]
-        num_features = observation.shape[0]
+        return self._propagate(
+            np.asarray(observation)[None, :],
+            np.asarray(self.hidden_layer)[None, :],
+            np.asarray([self.output]),
+            beta,
+        )[0]
 
-        # relevance intermediate layer
-        relevance_intermediate = (
-            np.exp(-beta * self.hidden_layer)  # type: ignore
-            / (np.sum(np.exp(-beta * np.delete(self.hidden_layer, self.index_actual))))  # type: ignore
-        ) * self.output
-        # relevance input
-        centers_distance = self.weights / 4
-        centers_distance_wo_actual = np.delete(
-            centers_distance, self.index_actual, axis=0
-        )
-        hidden_wo_actual = np.delete(self.hidden_layer, self.index_actual, axis=0)  # type: ignore
+    def _propagate(
+        self,
+        observations: NDArray[np.floating],
+        hidden: NDArray[np.floating],
+        outputs: NDArray[np.floating],
+        beta: float,
+    ) -> NDArray[np.floating]:
+        """
+        Propagate a same-cluster batch through the selected input rule.
 
-        contribution = np.multiply(
-            (
-                np.vstack([observation] * (num_clusters - 1))
-                - centers_distance_wo_actual
-            ),
-            np.vstack([hidden_wo_actual] * num_features).T,
-        )
-        sum_contribution = np.sum(contribution, axis=0)
+        Args:
+            observations (NDArray[np.floating]): Inputs, shape (n_obs, n_features).
+            hidden (NDArray[np.floating]): Margins, shape (n_obs, n_clusters).
+            outputs (NDArray[np.floating]): Positive decision margins, shape (n_obs,).
+            beta (float): Finite nonnegative stiffness, shared across the dataset.
 
-        relevance_intermediate_wo_actual = np.delete(
-            relevance_intermediate, self.index_actual, axis=0
-        )
-        cluster_contribution = np.multiply(
-            np.vstack([relevance_intermediate_wo_actual] * num_features).T,
-            (contribution / sum_contribution),
-        )
-        feature_relevances = np.sum(cluster_contribution, axis=0)
+        Returns:
+            NDArray[np.floating]: Signed relevance, shape (n_obs, n_features).
 
-        return feature_relevances
+        Raises:
+            ValueError: If stiffness, margins, or numerical results are invalid.
+        """
+        if not np.isfinite(beta) or beta < 0:
+            raise ValueError(f"beta must be finite and nonnegative; received {beta}.")
+        if not np.isfinite(hidden).all() or not _is_finite_positive(outputs):
+            raise ValueError(
+                "NEON requires finite positive margins: ties and non-nearest assignments are undefined."
+            )
+        alternatives = np.flatnonzero(
+            np.arange(self.weights.shape[0]) != self.index_actual
+        )
+        margins = hidden[:, alternatives]
+        propagators: dict[str, Callable[..., NDArray[np.floating]]] = {
+            "legacy": self._legacy_relevance,
+            "new": self._new_relevance,
+        }
+        with _finite_arithmetic(f"{self.propagation.capitalize()} NEON relevance"):
+            # Eq. (2): a shifted softmax preserves the probabilities. Only
+            # negligible competitor weights may underflow or have infinite gaps.
+            with np.errstate(over="ignore", under="ignore"):
+                probabilities = np.exp(
+                    -(margins - margins.min(axis=1, keepdims=True)) * beta
+                )
+            probabilities /= probabilities.sum(axis=1, keepdims=True)
+            relevance = propagators[self.propagation](
+                observations, margins, outputs, probabilities, alternatives
+            )
+        if not np.isfinite(relevance).all():
+            raise ValueError(
+                f"{self.propagation.capitalize()} NEON relevance cannot be represented as finite float64 values."
+            )
+        return relevance
+
+    def _legacy_relevance(
+        self,
+        observations: NDArray[np.floating],
+        margins: NDArray[np.floating],
+        outputs: NDArray[np.floating],
+        probabilities: NDArray[np.floating],
+        alternatives: NDArray[np.intp],
+    ) -> NDArray[np.floating]:
+        """
+        Normalize competing contributions per feature using the legacy formula.
+
+        Inputs have shapes (n_obs, n_features), (n_obs, k-1), (n_obs,),
+        (n_obs, k-1), and (k-1,). Common positive scales cancel in each
+        feature's ratio; denominator signs and zero-denominator errors remain.
+        This differs from Eq. (4) at https://arxiv.org/abs/1906.07633.
+        """
+        scaled_hidden = margins / margins.max(axis=1, keepdims=True)
+        competitor_weights = self.weights[alternatives] / 4
+        offset_scale = np.maximum(
+            np.abs(observations), np.abs(competitor_weights).max(axis=0)
+        )
+        if np.any(offset_scale == 0):
+            raise ValueError(
+                "Legacy NEON contribution denominator is zero for a constant coordinate."
+            )
+        scaled_observations = observations / offset_scale
+        denominator = np.zeros_like(observations)
+        numerator = np.zeros_like(observations)
+        # Accumulate competitors without allocating an (n_obs, k, n_features) tensor.
+        for k, weight in enumerate(competitor_weights):
+            contribution = (
+                scaled_observations - weight / offset_scale
+            ) * scaled_hidden[:, k, None]
+            denominator += contribution
+            numerator += probabilities[:, k, None] * contribution
+        if np.any(denominator == 0):
+            raise ValueError(
+                "Legacy NEON contribution denominator is zero; relevance is undefined."
+            )
+        return (numerator / denominator) * outputs[:, None]
+
+    def _new_relevance(
+        self,
+        observations: NDArray[np.floating],
+        margins: NDArray[np.floating],
+        outputs: NDArray[np.floating],
+        probabilities: NDArray[np.floating],
+        alternatives: NDArray[np.intp],
+    ) -> NDArray[np.floating]:
+        """
+        Redistribute each competitor's relevance across features using Eq. (4).
+
+        Inputs have shapes (n_obs, n_features), (n_obs, k-1), (n_obs,),
+        (n_obs, k-1), and (k-1,). True midpoint contributions use neuron weights
+        and per-competitor margins, not legacy's per-feature denominators.
+        See https://arxiv.org/html/1906.07633v2, Eqs. (2) and (4).
+        """
+        if self.midpoints is None:
+            raise ValueError("New propagation requires centroid midpoints.")
+        relevance = np.zeros_like(observations)
+        for position, k in enumerate(alternatives):
+            # sum_i (x_i-m_ki) w_ki = h_k. Since outputs/h_k <= 1,
+            # dividing first avoids an unnecessary overflowing intermediate.
+            factor = probabilities[:, position] * (outputs / margins[:, position])
+            relevance += (observations - self.midpoints[k]) * (
+                self.weights[k] * factor[:, None]
+            )
+        return relevance
 
     def _check_forward_pass(self):
         """
@@ -194,7 +413,7 @@ class KMeansNetwork:
         >>> # Check if a forward pass has been conducted
         >>> network._check_forward_pass()
         """
-        if not (isinstance(self.hidden_layer, NDArray) or isinstance(self.output, int)):
+        if self.hidden_layer is None or self.output is None:
             raise NotFittedError("You have to conduct a forward pass first!")
 
 
@@ -206,15 +425,29 @@ class NeonKMeansExplainer(
     in https://arxiv.org/abs/1906.07633, to explain K-Means clustering results by computing pointwise,
     cluster, and global feature relevance scores.
 
+    Notes:
+        Set propagation="new" to apply Eqs. (2)–(4) with true centroid
+        midpoints and feature-normalized contributions per competitor. This
+        conserves the decision margin and is translation-invariant mathematically,
+        subject to floating-point accuracy. The default propagation="legacy"
+        retains competitor-normalized input propagation for compatibility;
+        legacy scores do not generally conserve evidence or translation invariance.
+
+        At least two centers and strictly nearest-center assignments are required.
+        Ties, duplicate assigned centers, and unrepresentable calculations raise
+        ValueError. Zero per-feature denominators are rejected in legacy mode;
+        nondiscriminative features correctly receive zero in new mode.
+
     Attributes:
-        data (NDArray[Shape["* num_obs, * num_features"], Floating]): Input data for clustering.
-        cluster_centers (NDArray[Shape["* num_clusters, * num_features"], Floating]): Cluster centers
-                                                                                      for the input data.
-        predictions (NDArray[Shape["* num_obs"], Int]): Cluster predictions for the input data.
-        feature_names (Optional[List[str]]): Optional list of feature names.
+        data (NDArray[np.floating]): Input data, shape (n_obs, n_features).
+        cluster_centers (NDArray[np.floating]): Cluster centers, shape
+            (n_clusters, n_features).
+        predictions (NDArray[np.integer]): Cluster predictions, shape (n_obs,).
+        feature_names (list[str] | None): Optional feature names.
         num_clusters (int): The number of clusters.
         num_features (int): The number of features in the input data.
         networks (List[KMeansNetwork]): List of KMeansNetwork instances for explaining clustering results.
+        propagation (Literal["legacy", "new"]): Input propagation rule; defaults to legacy.
 
     Methods:
         - _init_network(self, index_observation) -> KMeansNetwork:
@@ -240,16 +473,12 @@ class NeonKMeansExplainer(
 
     Example:
 
-    >>> # Create a NeonKMeansExplainer instance
-    >>> data = ...  # Input data for clustering
-    >>> cluster_centers = ...  # Cluster centers for the input data
-    >>> predictions = ...  # Cluster predictions for the input data
-    >>> feature_names = ...  # Optional list of feature names
-    >>> explainer = NeonKMeansExplainer(data, cluster_centers, predictions, feature_names=feature_names)
-    >>> # Fit the explainer
-    >>> explainer.fit()
-    >>> # Explain clustering results
-    >>> explained_result = explainer.explain()
+    >>> explainer = NeonKMeansExplainer(
+    ...     np.array([[0., 0.]]), np.array([[0., 0.], [2., 1.]]),
+    ...     np.array([0]), propagation="new",
+    ... )
+    >>> explainer.fit_explain().pointwise_relevance_df.to_numpy()
+    array([[4., 1.]])
     """
 
     def _init_network(self, index_observation: int) -> KMeansNetwork:
@@ -269,14 +498,21 @@ class NeonKMeansExplainer(
         """
         index_actual = self.predictions[index_observation]
         center_actual = self.cluster_centers[index_actual]
-        centers_actual = np.vstack([center_actual] * self.num_clusters)
-        weights = 2 * (centers_actual - self.cluster_centers)
-        bias = (
-            np.linalg.norm(self.cluster_centers, ord=2, axis=1) ** 2
-            - np.linalg.norm(centers_actual, ord=2, axis=1) ** 2
-        )
+        weights = 2 * (center_actual - self.cluster_centers)
+        bias = self._center_norms_sq - self._center_norms_sq[index_actual]
 
-        return KMeansNetwork(index_actual=index_actual, weights=weights, bias=bias)
+        midpoints = (
+            center_actual / 2 + self.cluster_centers / 2
+            if self.propagation == "new"
+            else None
+        )
+        return KMeansNetwork(
+            index_actual=index_actual,
+            weights=weights,
+            bias=bias,
+            propagation=self.propagation,
+            midpoints=midpoints,
+        )
 
     def _calculate_pointwise_relevance(self) -> pd.DataFrame:
         """
@@ -291,12 +527,21 @@ class NeonKMeansExplainer(
         >>> pointwise_relevance = explainer._calculate_pointwise_relevance()
         """
         self._check_fitted()  # TODO: fitted decorator
+        if self._hidden_layers is None or self._outputs is None:
+            raise NotFittedError("Call fit() to calculate NEON margins first.")
         beta = self._get_beta()
-        relevances = [
-            self.networks[index].backward(observation, beta)
-            for index, observation in enumerate(self.data)
-        ]
-        return pd.DataFrame(np.row_stack(relevances)).pipe(
+        relevances = np.empty_like(self.data)
+        for prediction in np.unique(self.predictions):
+            rows = np.flatnonzero(self.predictions == prediction)
+            network = self.networks[rows[0]]
+            relevances[rows] = network._propagate(
+                self.data[rows],
+                self._hidden_layers[rows],
+                self._outputs[rows],
+                beta,
+            )
+
+        return pd.DataFrame(relevances).pipe(
             self._rename_feature_columns, self.num_features, self.feature_names
         )
 
@@ -318,11 +563,9 @@ class NeonKMeansExplainer(
         >>> cluster_relevance = explainer._calculate_cluster_relevance(pointwise_scores)
         """
         self._check_fitted()
-        return (
-            pointwise_scores.assign(assigned_clusters=self.predictions)
-            .groupby(["assigned_clusters"])
-            .mean()
-        )
+        return self._aggregate_relevance(
+            pointwise_scores, self.predictions
+        ).cluster_relevance
 
     def _calculate_global_relevance(self, pointwise_scores: pd.DataFrame) -> pd.Series:
         """
@@ -340,7 +583,9 @@ class NeonKMeansExplainer(
         >>> global_relevance = explainer._calculate_global_relevance(pointwise_scores)
         """
         self._check_fitted()
-        return pointwise_scores.mean()
+        return self._aggregate_relevance(
+            pointwise_scores, self.predictions
+        ).global_relevance
 
     def _get_beta(self) -> float:
         """
@@ -355,9 +600,20 @@ class NeonKMeansExplainer(
         >>> # Compute the beta value
         >>> beta = explainer._get_beta()
         """
-        return 1 / mean(
-            [self.networks[index].output for index in range(self.data.shape[0])]
-        )
+        self._check_fitted()
+        if self._outputs is None:
+            raise NotFittedError("Call fit() to calculate NEON margins first.")
+        average_output = float(mean(self._outputs))
+        if not _is_finite_positive(average_output):
+            raise ValueError(
+                "NEON beta requires a finite positive average decision margin."
+            )
+        beta = 1.0 / average_output
+        if not np.isfinite(beta):
+            raise ValueError(
+                "NEON beta cannot be represented as a finite float64 value."
+            )
+        return beta
 
     def fit(self):
         """
@@ -369,8 +625,49 @@ class NeonKMeansExplainer(
         >>> explainer.fit()
         """
         if not self.is_fitted:
-            for index, observation in enumerate(self.data):
-                self.networks.append(self._init_network(index).forward(observation))
+            actual_centers = self.cluster_centers[self.predictions]
+            actual_norms_sq = self._center_norms_sq[self.predictions]
+            with _finite_arithmetic("NEON margins"):
+                hidden = (
+                    2
+                    * (
+                        np.sum(actual_centers * self.data, axis=1, keepdims=True)
+                        - self.data @ self.cluster_centers.T
+                    )
+                    + self._center_norms_sq
+                    - actual_norms_sq[:, None]
+                )
+            outputs = KMeansNetwork._decision_outputs(hidden, self.predictions)
+            self._hidden_layers = hidden
+            self._outputs = outputs
+
+            weights_by_cluster = 2 * (
+                self.cluster_centers[:, None, :] - self.cluster_centers[None, :, :]
+            )
+            biases_by_cluster = (
+                self._center_norms_sq[None, :] - self._center_norms_sq[:, None]
+            )
+            midpoints_by_cluster = (
+                {
+                    int(prediction): self.cluster_centers[prediction] / 2
+                    + self.cluster_centers / 2
+                    for prediction in np.unique(self.predictions)
+                }
+                if self.propagation == "new"
+                else {}
+            )
+            self.networks = [
+                KMeansNetwork(
+                    index_actual=prediction,
+                    weights=weights_by_cluster[prediction],
+                    bias=biases_by_cluster[prediction],
+                    hidden_layer=self._hidden_layers[index],
+                    output=self._outputs[index],
+                    propagation=self.propagation,
+                    midpoints=midpoints_by_cluster.get(int(prediction)),
+                )
+                for index, prediction in enumerate(self.predictions)
+            ]
             self.is_fitted = True
         return self
 

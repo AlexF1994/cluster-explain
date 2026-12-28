@@ -1,11 +1,10 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import List, Optional, Union
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
-import matplotlib.pyplot as plt
 
 from cxplain.errors import (
     InconsistentNamingError,
@@ -16,7 +15,44 @@ from cxplain.errors import (
 # TODO remove code duplication in plotting of relevance scores
 # TODO support for different data types (categorical)
 
-index_type = Optional[Union[str, List[str], List[int], pd.Index]]
+type IndexType = str | list[str] | list[int] | pd.Index | None
+
+
+@dataclass(frozen=True, slots=True)
+class _AggregatedRelevance:
+    """Store relevance aggregated by cluster and across all observations."""
+
+    cluster_relevance: pd.DataFrame
+    global_relevance: pd.Series
+
+
+def _relevance_equal(
+    left: pd.Series | pd.DataFrame,
+    right: pd.Series | pd.DataFrame,
+) -> bool:
+    """Compare ordered relevance labels and values with symmetric tolerance.
+
+    Finite values use NumPy's default-style absolute and relative tolerances,
+    evaluated against their maximum magnitude. Matching signed infinities are
+    equal. NaNs are unequal, including a NaN compared with itself.
+    """
+    if type(left) is not type(right) or left.shape != right.shape:
+        return False
+    if not left.index.equals(right.index):
+        return False
+    if isinstance(left, pd.DataFrame) and not left.columns.equals(right.columns):
+        return False
+    left_values = left.to_numpy(dtype=float)
+    right_values = right.to_numpy(dtype=float)
+    equal = np.equal(left_values, right_values)
+    finite = np.isfinite(left_values) & np.isfinite(right_values)
+    left_finite = left_values[finite]
+    right_finite = right_values[finite]
+    with np.errstate(over="ignore"):
+        equal[finite] = np.abs(left_finite - right_finite) <= (
+            1e-8 + 1e-5 * np.maximum(np.abs(left_finite), np.abs(right_finite))
+        )
+    return bool(equal.all())
 
 
 def color_mapping(value: float):
@@ -61,10 +97,7 @@ class GlobalExplainedClustering:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, GlobalExplainedClustering):
             return False
-        global_equal = np.all(
-            np.isclose(self.global_relevance.values, other.global_relevance.values)  # type: ignore
-        )
-        return global_equal  # type: ignore
+        return _relevance_equal(self.global_relevance, other.global_relevance)
 
     def show_global_relevance(self):
         """
@@ -148,12 +181,9 @@ class ClusterExplainedClustering:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ClusterExplainedClustering):
             return False
-        cluster_equal = np.all(
-            np.isclose(self.cluster_relevance.values, other.cluster_relevance.values)
-        )
-        return cluster_equal  # type: ignore
+        return _relevance_equal(self.cluster_relevance, other.cluster_relevance)
 
-    def show_cluster_relevance(self, subset_index: index_type = None):
+    def show_cluster_relevance(self, subset_index: IndexType = None):
         """
         Visualizes cluster-wise feature relevance using a heatmap.
 
@@ -171,13 +201,13 @@ class ClusterExplainedClustering:
             else self.cluster_relevance
         )
         sns.heatmap(relevances_to_plot, center=0, cmap="RdYlGn")
-        plt.title("Clusterwise feature importance scores")
+        # plt.title("Clusterwise feature importance scores")
         plt.xlabel("Feature")
         plt.ylabel("Cluster")
         plt.show()
 
     def show_single_feature_relevance(
-        self, feature: str, subset_index: index_type = None
+        self, feature: str, subset_index: IndexType = None
     ):
         """
         Visualizes feature importance scores for a single feature across clusters using a bar plot.
@@ -291,14 +321,9 @@ class PointwiseExplainedClustering:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, PointwiseExplainedClustering):
             return False
-        pointwise_equal = np.all(
-            np.isclose(
-                self.pointwise_relevance.values, other.pointwise_relevance.values
-            )
-        )
-        return pointwise_equal  # type: ignore
+        return _relevance_equal(self.pointwise_relevance, other.pointwise_relevance)
 
-    def show_pointwise_relevance(self, subset_index: index_type = None):
+    def show_pointwise_relevance(self, subset_index: IndexType = None):
         """
         Visualizes pointwise feature relevance using a heatmap.
 
@@ -322,7 +347,7 @@ class PointwiseExplainedClustering:
         plt.show()
 
     def show_single_feature_relevance(
-        self, feature: str, subset_index: index_type = None
+        self, feature: str, subset_index: IndexType = None
     ):
         """
         Visualizes feature importance scores for a single feature across observations using a bar plot.
@@ -459,8 +484,8 @@ class ExplainedClustering:
     def __init__(
         self,
         global_relevance: pd.Series,
-        pointwise_relevance: Optional[pd.DataFrame] = None,
-        cluster_relevance: Optional[pd.DataFrame] = None,
+        pointwise_relevance: pd.DataFrame | None = None,
+        cluster_relevance: pd.DataFrame | None = None,
     ):
         self._pointwise_relevance = (
             PointwiseExplainedClustering(pointwise_relevance)
@@ -477,28 +502,20 @@ class ExplainedClustering:
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, ExplainedClustering):
             return False
-
-        pointwise_equal = (
-            (self._pointwise_relevance == other._pointwise_relevance)
-            if self._pointwise_relevance
-            else True
+        return (
+            self._pointwise_relevance == other._pointwise_relevance
+            and self._cluster_relevance == other._cluster_relevance
+            and self._global_relevance == other._global_relevance
         )
-        cluster_equal = (
-            (self._cluster_relevance == other._cluster_relevance)
-            if self._cluster_relevance
-            else True
-        )
-        global_equal = self._global_relevance == other._global_relevance
-        return pointwise_equal and cluster_equal and global_equal
 
     @property
-    def pointwise_relevance(self) -> Optional[PointwiseExplainedClustering]:
+    def pointwise_relevance(self) -> PointwiseExplainedClustering | None:
         """Returns PointwiseExplainedClustering if it exists."""
         self._check_relevance_exists(self._pointwise_relevance)
         return self._pointwise_relevance
 
     @property
-    def cluster_relevance(self) -> Optional[ClusterExplainedClustering]:
+    def cluster_relevance(self) -> ClusterExplainedClustering | None:
         """Returns ClusterExplainedClustering if it exists."""
         self._check_relevance_exists(self._cluster_relevance)
         return self._cluster_relevance
@@ -509,13 +526,13 @@ class ExplainedClustering:
         return self._global_relevance
 
     @property
-    def pointwise_relevance_df(self) -> Optional[pd.DataFrame]:
+    def pointwise_relevance_df(self) -> pd.DataFrame | None:
         """Returns a dataframe containing the pointwise feature importances if they exist."""
         self._check_relevance_exists(self._pointwise_relevance)
         return self._pointwise_relevance.pointwise_relevance  # type: ignore
 
     @property
-    def cluster_relevance_df(self) -> Optional[pd.DataFrame]:
+    def cluster_relevance_df(self) -> pd.DataFrame | None:
         """Returns a dataframe containing the cluster-wise feature importances if they exist."""
         self._check_relevance_exists(self._cluster_relevance)
         return self._cluster_relevance.cluster_relevance  # type: ignore
@@ -527,9 +544,9 @@ class ExplainedClustering:
 
     @staticmethod
     def _check_relevance_exists(
-        explained_clustering: Optional[
-            Union[PointwiseExplainedClustering, ClusterExplainedClustering]
-        ] = None
+        explained_clustering: (
+            PointwiseExplainedClustering | ClusterExplainedClustering | None
+        ) = None,
     ):
         """
         Check whether the provided clustering expalantion exists
@@ -541,15 +558,15 @@ class ExplainedClustering:
         Raises:
             NonExistingRelevanceError: Raised if provided explained clustering does not exist.
         """
-        if not (
-            isinstance(explained_clustering, PointwiseExplainedClustering)
-            or isinstance(explained_clustering, ClusterExplainedClustering)
+        if not isinstance(
+            explained_clustering,
+            (PointwiseExplainedClustering, ClusterExplainedClustering),
         ):
             raise NonExistingRelevanceError(
                 "The specific relevance score doesn't exist for your explainer!"
             )
 
-    def show_pointwise_relevance(self, subset_index: index_type = None):
+    def show_pointwise_relevance(self, subset_index: IndexType = None):
         """
         Visualizes pointwise feature relevance using a heatmap.
 
@@ -564,7 +581,7 @@ class ExplainedClustering:
         self.pointwise_relevance.show_pointwise_relevance(subset_index)  # type: ignore
 
     def show_pointwise_relevance_for_feature(
-        self, feature: str, subset_index: index_type = None
+        self, feature: str, subset_index: IndexType = None
     ):
         """
         Visualizes feature importance scores for a single feature across observations using a bar plot.
@@ -594,7 +611,7 @@ class ExplainedClustering:
         """
         self.pointwise_relevance.show_single_observation_relevance(observation_index)  # type: ignore
 
-    def show_cluster_relevance(self, subset_index: index_type = None):
+    def show_cluster_relevance(self, subset_index: IndexType = None):
         """
         Visualizes cluster-wise feature relevance using a heatmap.
 
@@ -609,7 +626,7 @@ class ExplainedClustering:
         self.cluster_relevance.show_cluster_relevance(subset_index)  # type: ignore
 
     def show_cluster_relevance_for_feature(
-        self, feature: str, subset_index: index_type = None
+        self, feature: str, subset_index: IndexType = None
     ):
         """
         Visualizes feature importance scores for a single feature across clusters using a bar plot.
@@ -681,16 +698,37 @@ class BaseExplainer(ABC):
         self.fit()
         return self.explain()
 
+    @staticmethod
+    def _aggregate_relevance(
+        pointwise_scores: pd.DataFrame,
+        cluster_predictions,
+        absolute: bool = False,
+    ) -> _AggregatedRelevance:
+        """Aggregate pointwise relevance by assigned cluster and across all observations.
+
+        Args:
+            pointwise_scores (pd.DataFrame): Pointwise scores, shape (n_obs, n_features).
+            cluster_predictions: Assigned label for each observation, shape (n_obs,).
+            absolute (bool): Aggregate absolute scores when true.
+
+        Returns:
+            _AggregatedRelevance: Named cluster and global relevance scores.
+        """
+        aggregation_scores = pointwise_scores.abs() if absolute else pointwise_scores
+        cluster_relevance = (
+            aggregation_scores.assign(assigned_clusters=cluster_predictions)
+            .groupby("assigned_clusters")
+            .mean()
+        )
+        return _AggregatedRelevance(cluster_relevance, aggregation_scores.mean())
+
     def _check_fitted(self):
         if not self.is_fitted:
-            raise NotFittedError(
-                "You have to calculate the feature wise distance matrix and the best alternative"
-                " and the best alternative distances first!"
-            )
+            raise NotFittedError("Call fit() before explain().")
 
     @staticmethod
     def _rename_feature_columns(
-        df: pd.DataFrame, num_features: int, feature_names: Optional[List[str]] = None
+        df: pd.DataFrame, num_features: int, feature_names: list[str] | None = None
     ) -> pd.DataFrame:
         """
         This method renames the feature columns in a DataFrame, providing more informative names
@@ -721,9 +759,8 @@ class BaseExplainer(ABC):
         ... 1        2         5
         ... 2        3         6
         """
-        if feature_names:
-            if not num_features == len(feature_names):
-                raise InconsistentNamingError
+        if feature_names and num_features != len(feature_names):
+            raise InconsistentNamingError
         return df.rename(
             {
                 index_: feature_names[index_] if feature_names else f"R{index_ + 1}"

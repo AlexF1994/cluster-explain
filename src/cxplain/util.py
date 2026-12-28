@@ -1,22 +1,19 @@
 import logging
-from typing import Union
+from importlib.resources import files
 
-import pkg_resources
-
-logger = logging.getLogger("cxplain")
+logger = logging.getLogger(__package__)
 
 
-def get_resource_string(path: str, decode: bool = True) -> Union[str, bytes]:
+def get_resource_string(path: str, decode: bool = True) -> str | bytes:
     """
-    Load a package resource, such as a file within the package.
+    Load a resource file from the installed cxplain package.
 
     Args:
-        path: The path to the resource file, starting at the root of the current module
-            (e.g., 'res/default.conf'). Must be a string, not a Path object.
-        decode: If True, decode the file contents as a string; otherwise, return the contents as bytes.
+        path: Resource path relative to the cxplain package root.
+        decode: Decode UTF-8 text if true; otherwise return the original bytes.
 
     Returns:
-        Union[str, bytes]: The contents of the resource file, either as a string or bytes.
+        str | bytes: Resource content in the requested representation.
     """
-    s = pkg_resources.resource_string(__name__.split(".")[0], path)
-    return s.decode(errors="ignore") if decode else s
+    content = files(__package__).joinpath(path).read_bytes()
+    return content.decode(errors="ignore") if decode else content

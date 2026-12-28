@@ -5,8 +5,8 @@ on:
     types: [published]
 
 env:
-  PYTHON_VERSION: "3.8"
-  POETRY_VERSION: "1.4.2"
+  PYTHON_VERSION: "3.12"
+  POETRY_VERSION: "2.4.1"
   POETRY_URL: https://install.python-poetry.org
 
 jobs:
@@ -14,10 +14,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
         id: setup_python
@@ -33,7 +33,7 @@ jobs:
           poetry build
 
       - name: Store the distribution packages
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: python-package-distributions
           path: dist/
@@ -52,7 +52,7 @@ jobs:
 
     steps:
       - name: Download all the dists
-        uses: actions/download-artifact@v3
+        uses: actions/download-artifact@v4
         with:
           name: python-package-distributions
           path: dist/

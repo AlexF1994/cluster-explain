@@ -1,12 +1,12 @@
 name: Test Release Pipeline
 
 on:
-  push:
-    branches: [ "release" ]
+  release:
+    types: [created]
 
 env:
-  PYTHON_VERSION: "3.8"
-  POETRY_VERSION: "1.4.2"
+  PYTHON_VERSION: "3.12"
+  POETRY_VERSION: "2.4.1"
   POETRY_URL: https://install.python-poetry.org
 
 jobs:
@@ -14,10 +14,10 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
         id: setup_python
@@ -29,44 +29,27 @@ jobs:
           virtualenvs-in-project: true
 
       - name: Install dependencies
-        run: |
-          # install haskell implementation of pandoc as Python package is only wrapper
-          # see https://stackoverflow.com/questions/62398231/building-docs-fails-due-to-missing-pandoc
-          sudo apt install pandoc
-          poetry config experimental.new-installer false
-          poetry install --no-interaction --no-root --with docs
-          pip install twine==4.0.2
-        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: poetry install --no-interaction --no-root
 
       - name: Install package
-        run: |
-          poetry install --no-interaction --only-root
-
-      - name: Build docs
-        run: |
-          source `poetry env info --path`/bin/activate
-          cd docs
-          make clean html
-          make html
+        run: poetry install --no-interaction --only-root
 
       - name: Build package
         run: |
           poetry build
 
       - name: Check package
-        run: |
-          source `poetry env info --path`/bin/activate
-          twine check --strict dist/*
+        run: poetry run twine check --strict dist/*
 
       - name: Store the distribution packages
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
           name: python-package-distributions
           path: dist/
 
   publish:
     needs:
-    - build
+      - build
     runs-on: ubuntu-latest
     environment:
       name: test-release
@@ -76,7 +59,7 @@ jobs:
 
     steps:
       - name: Download all the dists
-        uses: actions/download-artifact@v3
+        uses: actions/download-artifact@v4
         with:
           name: python-package-distributions
           path: dist/
